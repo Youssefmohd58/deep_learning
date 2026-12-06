@@ -10,17 +10,37 @@
     python -m src.cli predict  --checkpoint checkpoints/resnet18_best.pt --image bird.jpg
     python -m src.cli gradcam  --checkpoint checkpoints/resnet18_best.pt --image bird.jpg
 
-Every command accepts --task (only 'classification' exists in Milestone 1; Milestone 2 adds
-'colorization' and 'caption') and --set section.key=value to override any config value.
+Milestone 2 tasks use the same commands with --task (default config: configs/<task>.yaml):
+
+    python -m src.cli cache-features                    # task 3.1: frozen encoder features for captioning
+    python -m src.cli train    --task colorization
+    python -m src.cli train    --task caption --set model.decoder=gru --run-name caption_gru
+    python -m src.cli evaluate --task colorization --checkpoint checkpoints/colorization_best.pt
+    python -m src.cli evaluate --task caption      --checkpoint checkpoints/caption_lstm_best.pt
+    python -m src.cli predict  --task colorization --checkpoint checkpoints/colorization_best.pt --image bird.jpg
+    python -m src.cli predict  --task caption      --checkpoint checkpoints/caption_lstm_best.pt --image bird.jpg
+
+Every command accepts --set section.key=value to override any config value. A Milestone 2
+command whose code is not merged yet stops with a short "not implemented yet" message.
 """
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import sys
 from pathlib import Path
 
-TASKS = ('classification',)
+TASKS = ('classification', 'colorization', 'caption')
+TASK_CONFIGS = {'colorization': 'configs/colorization.yaml', 'caption': 'configs/caption.yaml'}
+# (task, action) -> (module, function): the agreed Milestone 2 entry points
+TASK_FUNCTIONS = {
+    ('colorization', 'train'): ('src.colorization.train', 'train_colorization'),
+    ('colorization', 'evaluate'): ('src.colorization.evaluate', 'evaluate_colorization'),
+    ('caption', 'train'): ('src.captioning.train', 'train_captioning'),
+    ('caption', 'evaluate'): ('src.captioning.evaluate', 'evaluate_captioning'),
+}
+CLASSIFICATION_ONLY = ('check', 'eda', 'augment-preview', 'tune', 'compare', 'benchmark', 'gradcam')
 MODEL_CHOICES = ('all', 'scratch_cnn', 'resnet18', 'efficientnet_b0')
 
 
@@ -28,6 +48,27 @@ def _config(args, default='configs/data.yaml'):
     from src.utils.config import load_config
 
     return load_config(args.config or default, args.set)
+
+
+def _task_config(args):
+    """Config for args.task: --config if given, else configs/<task>.yaml; checks they match."""
+    default = TASK_CONFIGS.get(args.task)
+    if args.config is None and default is None:
+        raise SystemExit(f'{args.command} --task {args.task} needs --config, e.g. --config configs/resnet18.yaml')
+    cfg = _config(args, default)
+    config_task = cfg.get('task', 'classification')
+    if config_task != args.task:
+        raise SystemExit(f'{cfg["config_path"]} is a {config_task} config, but --task is {args.task}')
+    return cfg
+
+
+def _task_function(task, action):
+    module, name = TASK_FUNCTIONS[(task, action)]
+    return getattr(importlib.import_module(module), name)
+
+
+def _print_json(result):
+    print(json.dumps({k: v for k, v in result.items() if k != 'history'}, indent=2, default=str))
 
 
 def _tracker(cfg, args):
@@ -48,8 +89,8 @@ def cmd_check(args):
     cfg = _config(args)
     size = int(cfg['data']['image_size'])
     print(f'Python {sys.version.split()[0]} | torch {torch.__version__} | device {get_device()}')
-    for name in ('scratch_cnn', 'resnet18', 'efficientnet_b0',
-                 'tuning_scratch_cnn', 'tuning_resnet18', 'tuning_efficientnet_b0'):
+    for name in ('scratch_cnn', 'resnet18', 'efficientnet_b0', 'tuning_scratch_cnn',
+                 'tuning_resnet18', 'tuning_efficientnet_b0', 'colorization', 'caption'):
         load_config(f'configs/{name}.yaml')
     print('configs: OK')
     torch.set_num_threads(min(torch.get_num_threads(), 4))
@@ -91,10 +132,17 @@ def cmd_augment_preview(args):
 
 
 def cmd_train(args):
+    cfg = _task_config(args)
+    if args.task != 'classification':
+        if args.use_tuned or args.tuned_file:
+            raise SystemExit('--use-tuned / --tuned-file only apply to --task classification')
+        summary = _task_function(args.task, 'train')(cfg, tracker=_tracker(cfg, args), run_name=args.run_name)
+        _print_json(summary)
+        return summary
+
     from src.training.trainer import train_model
     from src.training.tuning import apply_tuned
 
-    cfg = _config(args, None)
     if args.use_tuned:
         cfg = apply_tuned(cfg, args.tuned_file)
         print('Using tuned hyperparameters:', {k: cfg['training'][k] for k in ('lr', 'head_lr', 'weight_decay')
@@ -112,6 +160,13 @@ def cmd_tune(args):
 
 
 def cmd_evaluate(args):
+    if args.task != 'classification':
+        if not args.checkpoint or len(args.checkpoint) != 1:
+            raise SystemExit(f'evaluate --task {args.task} needs exactly one --checkpoint')
+        results = _task_function(args.task, 'evaluate')(_task_config(args), Path(args.checkpoint[0]))
+        _print_json(results)
+        return results
+
     from src.data.hf import load_cub
     from src.evaluation.evaluate import default_checkpoints, evaluate_checkpoint
 
@@ -123,6 +178,20 @@ def cmd_evaluate(args):
     for r in results:
         print(f'  {r["model"]:28s} test accuracy {r["accuracy"]:.2%}  top-5 {r["top5_accuracy"]:.2%}  '
               f'macro F1 {r["f1_macro"]:.3f}')
+
+
+def cmd_cache_features(args):
+    from src.captioning.features import cache_features
+
+    if args.task == 'colorization':
+        raise SystemExit('cache-features is part of --task caption')
+    args.task = 'caption'  # the command only exists for captioning, so --task is optional here
+    cfg = _task_config(args)
+    checkpoint = args.checkpoint or cfg['model']['encoder_checkpoint']
+    out_dir = args.out_dir or cfg['data']['features_dir']
+    paths = cache_features(cfg, checkpoint, out_dir, splits=tuple(args.splits), batch_size=args.batch_size)
+    print('Feature cache ready:', {split: str(path) for split, path in paths.items()})
+    return paths
 
 
 def cmd_compare(args):
@@ -151,9 +220,52 @@ def _load_for_inference(args):
     return cfg, loaded, build_transform(loaded.image_size, train=False)(image)
 
 
+def _predict_colorization(args):
+    from PIL import Image
+
+    from src.colorization.model import colorize, load_colorizer
+    from src.utils.config import output_dir
+    from src.utils.seed import get_device
+
+    cfg = _task_config(args)
+    device = get_device()
+    model, image_size = load_colorizer(args.checkpoint, device)
+    colourised = colorize(model, Image.open(args.image).convert('RGB'), image_size=image_size, device=device)
+    path = (Path(args.output) if args.output
+            else output_dir(cfg, 'colorization', 'predict') / f'{Path(args.image).stem}_colorized.png')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    colourised.save(path)
+    print('Saved colourised image:', path)
+    return {'image': str(Path(args.image).resolve()), 'output': str(path)}
+
+
+def _predict_caption(args):
+    from PIL import Image
+
+    from src.captioning.inference import caption_image, load_captioner
+    from src.utils.seed import get_device
+
+    cfg = _task_config(args)
+    gen = cfg.get('generation', {})
+    captioner = load_captioner(args.checkpoint, get_device())
+    text = caption_image(captioner, Image.open(args.image).convert('RGB'), method=gen.get('method', 'beam'),
+                         beam_size=int(gen.get('beam_size', 3)),
+                         max_len=int(cfg['data'].get('max_caption_len', 30)))
+    print(f'{Path(args.image).name}: {text}')
+    result = {'image': str(Path(args.image).resolve()), 'caption': text}
+    if args.output:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(json.dumps(result, indent=2), encoding='utf-8')
+    return result
+
+
 def cmd_predict(args):
     import torch
 
+    if args.task == 'colorization':
+        return _predict_colorization(args)
+    if args.task == 'caption':
+        return _predict_caption(args)
     if not 1 <= args.top_k <= 200:
         raise SystemExit('--top-k must be between 1 and 200')
     cfg, loaded, x = _load_for_inference(args)
@@ -185,14 +297,16 @@ def cmd_gradcam(args):
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--task', choices=TASKS, default='classification',
-                        help='Project task (Milestone 1: classification)')
-    common.add_argument('--config', help='YAML config file (default: configs/data.yaml)')
+                        help='classification (Milestone 1), colorization or caption (Milestone 2)')
+    common.add_argument('--config', help='YAML config file (default: configs/data.yaml for classification, '
+                                         'configs/<task>.yaml for colorization and caption)')
     common.add_argument('--set', action='append', metavar='KEY=VALUE',
                         help='Override a config value, e.g. --set training.epochs=5 (repeatable)')
 
     parser = argparse.ArgumentParser(prog='python -m src.cli',
-                                     description='CUB-200-2011 bird classification: EDA, training, tuning, '
-                                                 'evaluation, Grad-CAM, comparison and benchmarking.')
+                                     description='CUB-200-2011 project: bird classification (EDA, training, '
+                                                 'tuning, evaluation, Grad-CAM, benchmark), image colourisation '
+                                                 'and image captioning.')
     sub = parser.add_subparsers(dest='command', required=True)
 
     p = sub.add_parser('check', parents=[common], help='Offline sanity check of configs, models and checkpoints')
@@ -220,9 +334,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--no-mlflow', action='store_true')
     p.set_defaults(func=cmd_tune)
 
-    p = sub.add_parser('evaluate', parents=[common], help='Test-set metrics, confusion matrix and Grad-CAM')
-    p.add_argument('--model', choices=MODEL_CHOICES, default='all', help='Which checkpoints/<model>_best.pt to use')
-    p.add_argument('--checkpoint', nargs='+', help='Evaluate these checkpoint files instead of --model')
+    p = sub.add_parser('evaluate', parents=[common], help='Test-set metrics (classification: confusion '
+                                                          'matrix and Grad-CAM too)')
+    p.add_argument('--model', choices=MODEL_CHOICES, default='all',
+                   help='Classification only: which checkpoints/<model>_best.pt to use')
+    p.add_argument('--checkpoint', nargs='+', help='Evaluate these checkpoint files instead of --model '
+                                                   '(colorization/caption: exactly one)')
     p.add_argument('--gradcam-cases', type=int, default=4, help='Correct and wrong Grad-CAM examples (0 = none)')
     p.set_defaults(func=cmd_evaluate)
 
@@ -234,14 +351,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--benchmark-file', default='configs/benchmark.yaml')
     p.set_defaults(func=cmd_benchmark)
 
-    for name, func, text in (('predict', cmd_predict, 'Top-k species for one image'),
+    p = sub.add_parser('cache-features', parents=[common],
+                       help='Captioning: run the frozen encoder once and save its features (task 3.1)')
+    p.add_argument('--checkpoint', help='Encoder checkpoint (default: model.encoder_checkpoint in the config)')
+    p.add_argument('--out-dir', help='Output folder (default: data.features_dir in the config)')
+    p.add_argument('--splits', nargs='+', choices=['train', 'validation', 'test'],
+                   default=['train', 'validation', 'test'])
+    p.add_argument('--batch-size', type=int, default=64)
+    # not set_defaults(task=...): --task is one option object shared by every command
+    p.set_defaults(func=cmd_cache_features)
+
+    for name, func, text in (('predict', cmd_predict, 'Top-k species, colourised image or caption for one image'),
                              ('gradcam', cmd_gradcam, 'Grad-CAM heatmap for one image')):
         p = sub.add_parser(name, parents=[common], help=text)
         p.add_argument('--checkpoint', required=True, help='Any project checkpoint (.pt/.pth)')
         p.add_argument('--image', required=True, help='Path to a bird photo')
-        p.add_argument('--output', help='Where to save the JSON (predict) or PNG (gradcam)')
+        p.add_argument('--output', help='Where to save the JSON (predict), PNG (gradcam, '
+                                        'predict --task colorization)')
         if name == 'predict':
-            p.add_argument('--top-k', type=int, default=5)
+            p.add_argument('--top-k', type=int, default=5, help='Classification only')
         else:
             p.add_argument('--class-id', type=int, help='Class to explain (default: the predicted class)')
         p.set_defaults(func=func)
@@ -249,8 +377,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
-    args.func(args)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command in CLASSIFICATION_ONLY and args.task != 'classification':
+        parser.error(f'{args.command} is only for --task classification')
+    try:
+        return args.func(args)
+    except NotImplementedError as exc:
+        # A Milestone 2 interface whose owner has not merged their code yet.
+        raise SystemExit(f'Not implemented yet: {exc or "a Milestone 2 function"}. '
+                         'This command works once that task is merged into main.') from None
 
 
 if __name__ == '__main__':
