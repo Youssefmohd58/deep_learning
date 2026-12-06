@@ -216,7 +216,17 @@ cleaned captions from 4,795 training images, 3,708 of 721,315 retained word toke
   `src.visualization.generation` saves colorization grids, caption cards, and caption-length
   comparisons. See [data and metric definitions](docs/milestone2_data_and_metrics.md).
 
-The CLI on this branch currently supports classification. The colorization and captioning
-train, predict, and evaluate commands depend on their model and CLI integrations.
+The Milestone 2 CLI supports training, evaluation, and prediction for colorization and
+captioning. For colorization, use `configs/colorization.yaml` and the trained checkpoint:
+
+```powershell
+python -m src.cli train --task colorization
+python -m src.cli evaluate --task colorization --checkpoint checkpoints/colorization_best.pt
+python -m src.cli predict --task colorization --checkpoint checkpoints/colorization_best.pt --image bird.jpg
+```
+
+The optional Zhang ECCV16 baseline requires the upstream repository at
+`third_party/colorization` and the optional `scikit-image` and `ipython` packages. Run it with
+`python -m src.colorization.benchmark`; pass `--max-images 16` for a small pipeline run.
 The team Drive link under [Trained models](#trained-models) lists the current classification
 checkpoints.
