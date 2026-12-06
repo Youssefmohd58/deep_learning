@@ -44,3 +44,6 @@ outputs/gradcam/
 
 # Milestone 2: cached encoder features are large (about 1.5 GB); share them through Drive
 outputs/features/
+
+# Upstream Zhang ECCV16 baseline is cloned locally for benchmarking.
+third_party/colorization/

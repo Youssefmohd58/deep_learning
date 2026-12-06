@@ -1,0 +1,12 @@
+{
+  "task": "colorization",
+  "checkpoint": "D:\\ASU\\semester 7\\Deep Learning\\Milestone2\\checkpoints\\colorization_best.pt",
+  "encoder": "efficientnet_b0",
+  "image_size": 224,
+  "test_images": 5794,
+  "psnr_rgb": 22.497003783863835,
+  "mae_rgb": 0.04649980258727675,
+  "ssim_rgb": 0.9348341274722346,
+  "split_sha256": "4da0624b7b8bdc0a1a54aaf039e7b12fc029652ef158fb1a20c1c762288d3469",
+  "examples_figure": "D:\\ASU\\semester 7\\Deep Learning\\Milestone2\\outputs\\colorization\\evaluation\\colorization_best\\best_worst_examples.png"
+}

@@ -1,0 +1,12 @@
+{
+  "task": "colorization",
+  "encoder": "efficientnet_b0",
+  "run_name": "colorize_efficientnet_b0_224px",
+  "image_size": 224,
+  "best_epoch": 8,
+  "best_stage": "finetune",
+  "best_val_psnr_rgb": 24.50015643122198,
+  "duration_seconds": 599.3408412000026,
+  "split_sha256": "4da0624b7b8bdc0a1a54aaf039e7b12fc029652ef158fb1a20c1c762288d3469",
+  "checkpoint": "D:\\ASU\\semester 7\\Deep Learning\\Milestone2\\checkpoints\\colorization_best.pt"
+}
