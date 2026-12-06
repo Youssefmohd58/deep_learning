@@ -18,7 +18,7 @@ model:
 
 data:
   features_dir: outputs/features/efficientnet_b0
-  vocab_file: outputs/caption/vocab.json
+  vocab_file: configs/caption_vocab.json
   min_word_freq: 5
   max_caption_len: 30
   batch_size: 64
