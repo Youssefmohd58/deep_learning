@@ -88,7 +88,8 @@ def benchmark_zhang(cfg: dict, tracker=None, data: dict | None = None,
                 resized.append(l_resized)
             l_orig = torch.cat(originals, dim=0)
             l_resized = torch.cat(resized, dim=0).to(device)
-            with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=device.type == 'cuda'):
+            with torch.inference_mode():
+                # Upstream ECCV16 weights overflow on some images under FP16 autocast.
                 pred_ab = colorizer(l_resized).float()
             pred_rgb = torch.stack([
                 torch.from_numpy(postprocess_tens(l_orig[j:j + 1], pred_ab[j:j + 1].detach().cpu()))
