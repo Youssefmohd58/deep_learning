@@ -190,3 +190,33 @@ new encoder can be swapped in without changing the training loop (spec 5.2).
 
 Milestone 2 (colourisation and captioning) is in progress: see [CONTRIBUTING.md](CONTRIBUTING.md)
 for how we branch, test and merge, and who owns each file in `src/colorization/` and `src/captioning/`.
+
+## 8. Milestone 2 data and evaluation
+
+Build the caption vocabulary from the training rows of the fixed Milestone 1 manifest.
+
+```powershell
+python -m src.captioning.vocab --config configs/caption.yaml
+```
+
+This saves `configs/caption_vocab.json` and prints the vocabulary size and unknown-word share.
+The checked-in vocabulary has 1,133 entries, including the four reserved tokens. In 47,436
+cleaned captions from 4,795 training images, 3,708 of 721,315 retained word tokens map to
+`<unk>` (0.514%). Validation and test captions are excluded from the count used to build it.
+
+- **Colorization data** uses `ColorizationDataset` with row IDs from `src.data.split.load_split`
+  for training and validation and the official CUB test rows for final evaluation. It emits
+  ImageNet-normalized L inputs and scaled ab targets. Use `to_rgb(L, ab)` to reconstruct RGB
+  from the original unscaled L channel and predicted or reference chroma.
+- **Caption data** uses `Vocabulary.load` with the path in `data.vocab_file`.
+  `CaptionDataset` pairs each cleaned caption with its cached feature or image tensor.
+  `collate_captions` pads a batch and returns its sequence lengths.
+  `references(image_index)` gives all cleaned reference captions as word tokens.
+- **Evaluation** uses `src.evaluation.generation_metrics` for RGB and caption scores.
+  `src.visualization.generation` saves colorization grids, caption cards, and caption-length
+  comparisons. See [data and metric definitions](docs/milestone2_data_and_metrics.md).
+
+The CLI on this branch currently supports classification. The colorization and captioning
+train, predict, and evaluate commands depend on their model and CLI integrations.
+The team Drive link under [Trained models](#trained-models) lists the current classification
+checkpoints.

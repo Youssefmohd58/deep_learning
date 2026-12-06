@@ -1,39 +1,101 @@
-"""Milestone 2 metrics. Owner: Member 1 (task 1.5, due 10 Dec).
-
-Colourisation (pred and target: RGB tensors [B, 3, H, W] in [0, 1]):
-    psnr(pred, target) -> float (dB, higher is better)
-    mae(pred, target)  -> float (lower is better)
-    ssim(pred, target) -> float in [-1, 1] (higher is better)
-
-Captioning (token lists; each image may have several references):
-    references : list over images of list over reference captions of list[str]
-    hypotheses : list over images of list[str]
-    bleu(references, hypotheses)    -> {'bleu1': float, 'bleu2': ..., 'bleu3': ..., 'bleu4': ...} in [0, 1]
-    rouge_l(references, hypotheses) -> float in [0, 1] (F-measure, best reference per image)
-
-If a library implementation is used (torchmetrics, NLTK, rouge-score), add it to
-requirements.txt in the same pull request.
-"""
+"""RGB reconstruction metrics and corpus-level caption metrics."""
 from __future__ import annotations
 
+from collections import Counter
+from math import exp, log, log10
+
 import torch
+from torch.nn import functional as F
+
+
+def _image_pair(pred, target):
+    if pred.shape != target.shape or pred.ndim != 4 or pred.shape[1] != 3 or not pred.numel():
+        raise ValueError('Expected matching nonempty RGB tensors of shape [B, 3, H, W]')
+    return pred.float(), target.float()
 
 
 def psnr(pred: torch.Tensor, target: torch.Tensor, data_range: float = 1.0) -> float:
-    raise NotImplementedError('Task 1.5 (Member 1): psnr')
+    """PSNR in dB from the mean squared error over the supplied RGB batch."""
+    pred, target = _image_pair(pred, target)
+    mse = (pred - target).square().mean().item()
+    return 20 * log10(data_range) - 10 * log10(mse) if mse else float('inf')
 
 
 def mae(pred: torch.Tensor, target: torch.Tensor) -> float:
-    raise NotImplementedError('Task 1.5 (Member 1): mae')
+    pred, target = _image_pair(pred, target)
+    return (pred - target).abs().mean().item()
 
 
 def ssim(pred: torch.Tensor, target: torch.Tensor, data_range: float = 1.0) -> float:
-    raise NotImplementedError('Task 1.5 (Member 1): ssim')
+    """Mean local SSIM with a Gaussian window, averaged over RGB channels and images."""
+    pred, target = _image_pair(pred, target)
+    radius = min(5, (min(pred.shape[-2:]) - 1) // 2)
+    offsets = torch.arange(-radius, radius + 1, device=pred.device, dtype=pred.dtype)
+    gaussian = (-offsets.square() / (2 * 1.5 ** 2)).softmax(dim=0)
+    kernel = torch.outer(gaussian, gaussian).expand(3, 1, -1, -1)
+
+    def local_mean(images):
+        return F.conv2d(images, kernel, groups=3)
+
+    mu_pred, mu_target = local_mean(pred), local_mean(target)
+    var_pred = (local_mean(pred.square()) - mu_pred.square()).clamp_min(0)
+    var_target = (local_mean(target.square()) - mu_target.square()).clamp_min(0)
+    covariance = local_mean(pred * target) - mu_pred * mu_target
+    c1, c2 = (0.01 * data_range) ** 2, (0.03 * data_range) ** 2
+    luminance = (2 * mu_pred * mu_target + c1) / (mu_pred.square() + mu_target.square() + c1)
+    structure = (2 * covariance + c2) / (var_pred + var_target + c2)
+    return (luminance * structure).clamp(-1, 1).mean().item()
+
+
+def _validate_captions(references, hypotheses):
+    if len(references) != len(hypotheses) or any(not group for group in references):
+        raise ValueError('Expected one nonempty reference group per hypothesis')
+
+
+def _ngrams(tokens, order):
+    return Counter(zip(*(tokens[offset:] for offset in range(order))))
 
 
 def bleu(references: list[list[list[str]]], hypotheses: list[list[str]]) -> dict[str, float]:
-    raise NotImplementedError('Task 1.5 (Member 1): bleu')
+    """Unsmoothed corpus BLEU-1 through BLEU-4 with clipped counts and brevity penalty."""
+    _validate_captions(references, hypotheses)
+    clipped = [0] * 4
+    totals = [0] * 4
+    hyp_length = ref_length = 0
+    for group, hyp in zip(references, hypotheses):
+        hyp_length += len(hyp)
+        ref_length += min((len(ref) for ref in group), key=lambda size: (abs(size - len(hyp)), size))
+        for order in range(1, 5):
+            counts = _ngrams(hyp, order)
+            max_counts = Counter()
+            for ref in group:
+                max_counts |= _ngrams(ref, order)
+            clipped[order - 1] += sum((counts & max_counts).values())
+            totals[order - 1] += sum(counts.values())
+    penalty = exp(min(0, 1 - ref_length / hyp_length)) if hyp_length else 0
+    scores = {}
+    log_sum = 0
+    for order, (matches, count) in enumerate(zip(clipped, totals), 1):
+        log_sum += log(matches / count) if matches else float('-inf')
+        scores[f'bleu{order}'] = penalty * exp(log_sum / order)
+    return scores
+
+
+def _lcs(left, right):
+    previous = [0] * (len(right) + 1)
+    for first in left:
+        current = [0]
+        for index, second in enumerate(right, 1):
+            current.append(previous[index - 1] + 1 if first == second
+                           else max(previous[index], current[-1]))
+        previous = current
+    return previous[-1]
 
 
 def rouge_l(references: list[list[list[str]]], hypotheses: list[list[str]]) -> float:
-    raise NotImplementedError('Task 1.5 (Member 1): rouge_l')
+    """Mean per-image best-reference ROUGE-L F1."""
+    _validate_captions(references, hypotheses)
+    scores = [max((2 * _lcs(hyp, ref) / (len(hyp) + len(ref)) if hyp or ref else 0.0)
+                  for ref in group)
+              for group, hyp in zip(references, hypotheses)]
+    return sum(scores) / len(scores) if scores else 0.0
