@@ -1,0 +1,26 @@
+# Milestone 2, Task 2.1 colourisation. Owner: Member 2.
+# Starting values from the Milestone 2 plan; Member 2 adjusts them after the speed test (task 2.3).
+base: data.yaml
+
+project:
+  experiment: cub200_milestone2_colorization
+
+task: colorization
+
+model:
+  encoder: efficientnet_b0        # or scratch_cnn for the backbone experiment (task 2.5)
+  encoder_checkpoint: checkpoints/efficientnet_b0_best.pt
+  pretrained: true
+
+data:
+  image_size: 224                 # 128 if 224 is too slow on the RTX 5060 (task 2.3)
+  batch_size: 32
+
+training:
+  loss: l1                        # on the scaled a/b channels
+  frozen_epochs: 5                # stage 1: encoder frozen
+  finetune_epochs: 5              # stage 2: encoder fine-tuned at finetune_lr
+  lr: 0.001
+  finetune_lr: 0.0001
+  weight_decay: 0.0001
+  checkpoint_name: colorization_best.pt

@@ -1,0 +1,5 @@
+# The team split is identified by the SHA-256 of its exact bytes (tests/test_data.py, and the
+# split_sha256 saved inside every Milestone 1 checkpoint). That hash was taken from the Windows
+# checkout, which uses CRLF line endings, so force CRLF on every OS (Linux CI, Colab, macOS);
+# otherwise the bytes, and the hash, differ even though the content is the same.
+data/splits/*.csv text eol=crlf

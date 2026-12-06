@@ -1,0 +1,35 @@
+# Milestone 2, Task 2.2 captioning. Owner: Member 3; runs on Member 2's RTX 5060.
+# The encoder is frozen: features are cached once (task 3.1) and the decoder trains on them.
+base: data.yaml
+
+project:
+  experiment: cub200_milestone2_caption
+
+task: caption
+
+model:
+  encoder: efficientnet_b0
+  encoder_checkpoint: checkpoints/efficientnet_b0_best.pt
+  decoder: lstm                   # lstm | gru | attention | transformer (task 3.5)
+  feature_type: pooled            # pooled [F] or grid [49, F]
+  embed_dim: 256
+  hidden_dim: 512
+  dropout: 0.3
+
+data:
+  features_dir: outputs/features/efficientnet_b0
+  vocab_file: outputs/caption/vocab.json
+  min_word_freq: 5
+  max_caption_len: 30
+  batch_size: 64
+
+training:
+  epochs: 15
+  lr: 0.001
+  weight_decay: 0.0
+  grad_clip: 5.0
+  checkpoint_name: caption_lstm_best.pt
+
+generation:
+  method: beam                    # greedy | beam
+  beam_size: 3

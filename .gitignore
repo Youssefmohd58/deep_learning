@@ -41,3 +41,6 @@ outputs/eda/05_sample_images.png
 outputs/eda/06_augmentation_*.png
 outputs/evaluation/*/gradcam_correct_vs_wrong.png
 outputs/gradcam/
+
+# Milestone 2: cached encoder features are large (about 1.5 GB); share them through Drive
+outputs/features/
