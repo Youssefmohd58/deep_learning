@@ -26,3 +26,11 @@ class ColorizationUNet(nn.Module):
 def colorize(model: nn.Module, image, image_size: int = 224, device='cpu'):
     """Any PIL image (colour or grayscale) -> colourised PIL RGB image of its grayscale copy."""
     raise NotImplementedError('Task 2.8 (Member 2): colorize')
+
+
+def load_colorizer(path, device='cpu') -> tuple[nn.Module, int]:
+    """Checkpoint saved by train_colorization -> (model in eval mode, image size it was trained at).
+
+    Used by `python -m src.cli predict --task colorization` and the end-to-end demo (task 3.9).
+    """
+    raise NotImplementedError('Task 2.8 (Member 2): load_colorizer')
