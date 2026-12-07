@@ -48,6 +48,8 @@ def generate_captions(decoder, features, vocab, method: str = 'beam', beam_size:
 
 def _example_figure(hf, rows: pd.DataFrame, references, path):
     """Image | generated caption | references for the given rows (Member 1's caption cards)."""
+    import matplotlib
+    matplotlib.use('Agg')                  # files only; no window (works on headless machines and CI)
     from torchvision.transforms.functional import center_crop, resize, to_tensor
     from src.visualization.generation import plot_caption_cards
 

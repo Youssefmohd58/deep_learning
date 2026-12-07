@@ -16,3 +16,6 @@ pytest>=8.0
 # Optional dependencies for the Zhang ECCV16 colorization benchmark
 scikit-image>=0.22
 ipython>=8.0
+
+# Optional dependency for the zero-shot BLIP captioning benchmark (task 3.7)
+transformers>=4.40
