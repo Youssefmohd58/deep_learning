@@ -112,3 +112,63 @@ def test_load_captioner_rejects_other_checkpoints(caption_setup):
     _, _, encoder = caption_setup
     with pytest.raises(ValueError, match='not a caption checkpoint'):
         load_captioner(encoder)
+
+
+# ---- 3.6 test evaluation ----
+
+@pytest.fixture
+def trained(caption_setup):
+    config, data, _ = caption_setup
+    cfg = config('training.epochs=3')
+    summary = train_captioning(cfg, run_name='r4', data=data, device='cpu')
+    return cfg, data, Path(cfg['project']['checkpoint_dir']) / 'caption_lstm_best.pt', summary
+
+
+def test_evaluation_scores_every_test_image_and_saves_outputs(trained):
+    import pandas as pd
+    from src.captioning.evaluate import evaluate_captioning
+
+    cfg, data, ckpt, _ = trained
+    results = evaluate_captioning(cfg, ckpt, data=data, device='cpu', examples_per_group=2)
+    assert results['images'] == 40 and results['method'] == 'beam' and results['beam_size'] == 3
+    for key in ('bleu1', 'bleu2', 'bleu3', 'bleu4', 'rouge_l', 'unique_caption_share'):
+        assert 0.0 <= results[key] <= 1.0
+    out = Path(cfg['project']['output_dir']) / 'caption' / 'evaluation' / 'caption_lstm_best_beam3'
+    assert json.loads((out / 'summary.json').read_text()) == results
+    captions = pd.read_csv(out / 'test_captions.csv')
+    assert len(captions) == 40 and captions['hf_row'].tolist() == list(range(40))
+    assert captions['file_name'][0] == 'Bird_0_0000_1.jpg'
+    for figure in ('best_examples', 'worst_examples', 'caption_lengths'):
+        assert (out / f'{figure}.png').is_file()
+
+
+def test_greedy_evaluation_is_one_override_away(trained):
+    from src.captioning.evaluate import evaluate_captioning
+    from src.utils.config import apply_overrides
+
+    cfg, data, ckpt, _ = trained
+    greedy = evaluate_captioning(apply_overrides(cfg, ['generation.method=greedy']), ckpt, data=data, device='cpu')
+    assert greedy['method'] == 'greedy' and greedy['beam_size'] is None
+    assert (Path(cfg['project']['output_dir']) / 'caption' / 'evaluation' / 'caption_lstm_best_greedy').is_dir()
+
+
+def test_evaluation_rejects_features_from_another_encoder(trained, tmp_path):
+    from src.captioning.evaluate import evaluate_captioning
+
+    cfg, data, ckpt, _ = trained
+    payload = torch.load(ckpt, weights_only=True)
+    payload['encoder']['architecture'] = 'efficientnet_b0'
+    torch.save(payload, tmp_path / 'other.pt')
+    with pytest.raises(ValueError, match='trained on'):
+        evaluate_captioning(cfg, tmp_path / 'other.pt', data=data, device='cpu')
+
+
+def test_generate_captions_rejects_unknown_methods(trained):
+    from src.captioning.evaluate import generate_captions
+    from src.captioning.inference import load_decoder
+
+    _, _, ckpt, _ = trained
+    _, decoder, vocab = load_decoder(ckpt)
+    assert len(generate_captions(decoder, torch.randn(5, 512), vocab, 'greedy', batch_size=2)) == 5
+    with pytest.raises(ValueError):
+        generate_captions(decoder, torch.randn(1, 512), vocab, 'sample')

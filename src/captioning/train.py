@@ -79,6 +79,7 @@ def load_caption_split(cfg: dict, split: str, data: dict | None = None) -> tuple
     meta = {k: payload.get(k) for k in ('architecture', 'checkpoint', 'image_size', 'feature_dim',
                                         'grid_size', 'split_sha256')}
     meta['images_dropped'] = len(payload['ids']) - len(keep)
+    meta['ids'] = payload['ids'][keep].tolist()          # Hugging Face row of every kept image
     return features, captions, meta
 
 
