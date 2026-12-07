@@ -1,0 +1,13 @@
+{
+  "task": "colorization",
+  "encoder": "scratch_cnn",
+  "run_name": "colorize_scratch_cnn_224px",
+  "image_size": 224,
+  "best_epoch": 9,
+  "best_stage": "finetune",
+  "best_val_psnr_rgb": 21.667747591771,
+  "best_val_psnr_aggregation": "dataset-wide pooled RGB MSE",
+  "duration_seconds": 625.7717842999996,
+  "split_sha256": "4da0624b7b8bdc0a1a54aaf039e7b12fc029652ef158fb1a20c1c762288d3469",
+  "checkpoint": "checkpoints/colorization_scratch_cnn_best.pt"
+}

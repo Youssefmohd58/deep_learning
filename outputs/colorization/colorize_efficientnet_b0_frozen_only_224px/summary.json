@@ -1,0 +1,13 @@
+{
+  "task": "colorization",
+  "encoder": "efficientnet_b0",
+  "run_name": "colorize_efficientnet_b0_frozen_only_224px",
+  "image_size": 224,
+  "best_epoch": 10,
+  "best_stage": "frozen",
+  "best_val_psnr_rgb": 22.12505782234965,
+  "best_val_psnr_aggregation": "dataset-wide pooled RGB MSE",
+  "duration_seconds": 544.9327378000003,
+  "split_sha256": "4da0624b7b8bdc0a1a54aaf039e7b12fc029652ef158fb1a20c1c762288d3469",
+  "checkpoint": "checkpoints/colorization_efficientnet_b0_frozen_best.pt"
+}

@@ -1,0 +1,23 @@
+{
+  "task": "caption",
+  "decoder": "lstm",
+  "feature_type": "pooled",
+  "encoder": "efficientnet_b0",
+  "run_name": "caption_lstm_efficientnet_b0_baseline",
+  "epochs_run": 6,
+  "best_epoch": 1,
+  "val_loss": 2.037808230748498,
+  "val_perplexity": 7.673771616899242,
+  "val_bleu1": 0.8839113979028355,
+  "val_bleu2": 0.75100828665023,
+  "val_bleu3": 0.6197837551592081,
+  "val_bleu4": 0.4960464252913663,
+  "val_mean_length": 13.442035029190993,
+  "vocab_size": 1133,
+  "train_images": 4795,
+  "val_images": 1199,
+  "images_dropped": 0,
+  "duration_seconds": 71.24886819999983,
+  "split_sha256": "4da0624b7b8bdc0a1a54aaf039e7b12fc029652ef158fb1a20c1c762288d3469",
+  "checkpoint": "checkpoints/caption_lstm_efficientnet_b0_baseline_best.pt"
+}
