@@ -42,6 +42,25 @@ class Captioner:
         return out.half().float()          # same precision as the cached training features
 
 
+def load_decoder(path, device='cpu') -> tuple[dict, CaptionDecoder, Vocabulary]:
+    """Caption checkpoint -> (its payload, the decoder in eval mode, the vocabulary). No encoder needed."""
+    from src.captioning.train import CHECKPOINT_FORMAT
+    from src.utils.config import project_path
+
+    path = project_path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f'Caption checkpoint not found: {path}')
+    payload = torch.load(path, map_location='cpu', weights_only=True)
+    if not isinstance(payload, dict) or payload.get('format') != CHECKPOINT_FORMAT:
+        raise ValueError(f'{path} is not a caption checkpoint (expected format {CHECKPOINT_FORMAT})')
+    vocab = Vocabulary(payload['vocab'][4:])
+    if vocab.words != list(payload['vocab']):
+        raise ValueError(f'{path} has an invalid vocabulary')
+    decoder = build_decoder(payload['decoder'], len(vocab), payload['feature_dim'], **payload['decoder_args'])
+    decoder.load_state_dict(payload['model_state_dict'], strict=True)
+    return payload, decoder.to(device).eval(), vocab
+
+
 def load_captioner(path, device='cpu', encoder_checkpoint=None) -> Captioner:
     """Caption checkpoint -> Captioner with the frozen encoder, the decoder and the vocabulary.
 
@@ -52,15 +71,8 @@ def load_captioner(path, device='cpu', encoder_checkpoint=None) -> Captioner:
     from src.data.transforms import build_transform
     from src.utils.config import project_path
 
-    path = project_path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f'Caption checkpoint not found: {path}')
-    payload = torch.load(path, map_location='cpu', weights_only=True)
-    from src.captioning.train import CHECKPOINT_FORMAT
-    if not isinstance(payload, dict) or payload.get('format') != CHECKPOINT_FORMAT:
-        raise ValueError(f'{path} is not a caption checkpoint (expected format {CHECKPOINT_FORMAT})')
     device = torch.device(device)
-
+    payload, decoder, vocab = load_decoder(path, device)
     enc = payload['encoder']
     enc_path = project_path(encoder_checkpoint or enc['checkpoint'])
     if not enc_path.is_file():
@@ -73,13 +85,6 @@ def load_captioner(path, device='cpu', encoder_checkpoint=None) -> Captioner:
     encoder = loaded.model.to(device).eval()
     for p in encoder.parameters():
         p.requires_grad_(False)
-
-    vocab = Vocabulary(payload['vocab'][4:])
-    if vocab.words != list(payload['vocab']):
-        raise ValueError(f'{path} has an invalid vocabulary')
-    decoder = build_decoder(payload['decoder'], len(vocab), payload['feature_dim'], **payload['decoder_args'])
-    decoder.load_state_dict(payload['model_state_dict'], strict=True)
-    decoder.to(device).eval()
     return Captioner(encoder=encoder, architecture=loaded.architecture,
                      transform=build_transform(int(enc['image_size'] or loaded.image_size), train=False),
                      decoder=decoder, vocab=vocab, feature_type=payload.get('feature_type', 'pooled'),
