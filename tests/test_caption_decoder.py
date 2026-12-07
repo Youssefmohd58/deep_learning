@@ -8,7 +8,7 @@ import math
 import pytest
 import torch
 
-from src.captioning.decoder import CaptionDecoder, RNNDecoder, build_decoder
+from src.captioning.decoder import AttentionDecoder, CaptionDecoder, RNNDecoder, build_decoder
 from src.captioning.generate import beam_ids, beam_search, greedy_decode, greedy_ids
 from src.captioning.vocab import END_ID, PAD_ID, START_ID
 
@@ -107,8 +107,9 @@ def test_lstm_learns_a_tiny_batch():
 
 def test_build_decoder_by_config_name():
     assert build_decoder('gru', 10, 16, hidden_dim=8).cell == 'gru'
-    with pytest.raises(NotImplementedError, match='3.5'):
-        build_decoder('attention', 10, 16)
+    assert isinstance(build_decoder('attention', 10, 16, hidden_dim=8), AttentionDecoder)
+    with pytest.raises(ValueError, match='Unknown decoder'):
+        build_decoder('transformer', 10, 16)
     with pytest.raises(ValueError):
         RNNDecoder(10, cell='rnn')
 
@@ -154,3 +155,67 @@ def test_beam_scores_are_proper_log_probabilities():
         total += float(logp[prev, t])
         prev = t
     assert math.isclose(math.exp(total), 0.4 * 0.9, rel_tol=1e-3)
+
+
+# ---- 3.5 attention decoder ----
+
+@pytest.fixture
+def attention():
+    torch.manual_seed(0)
+    return AttentionDecoder(len(WORDS), feature_dim=16, embed_dim=8, hidden_dim=12, dropout=0.3).eval()
+
+
+def test_attention_forward_and_step_agree(attention):
+    grid, tokens = torch.randn(3, 49, 16), torch.randint(0, len(WORDS), (3, 6))
+    with torch.no_grad():
+        full = attention(grid, tokens)
+        state, steps = attention.init_state(grid), []
+        for t in range(tokens.shape[1]):
+            logits, state = attention.step(tokens[:, t], state)
+            steps.append(logits)
+    assert full.shape == (3, 6, len(WORDS))
+    assert torch.allclose(full, torch.stack(steps, 1), atol=1e-5)
+
+
+def test_attention_weights_are_a_distribution_over_the_grid(attention):
+    with torch.no_grad():
+        attention.step(torch.full((2,), START_ID), attention.init_state(torch.randn(2, 49, 16)))
+    alpha = attention.last_attention
+    assert alpha.shape == (2, 49) and bool((alpha >= 0).all())
+    assert torch.allclose(alpha.sum(1), torch.ones(2), atol=1e-5)
+
+
+def test_attention_looks_at_the_grid_not_just_its_mean(attention):
+    """Two grids with the same mean but different cells must give different words' scores."""
+    grid = torch.randn(1, 49, 16)
+    shuffled = grid.clone()
+    shuffled[0, 0], shuffled[0, 1] = grid[0, 0] + 5, grid[0, 1] - 5      # same mean, different cells
+    tokens = torch.full((1, 1), START_ID)
+    with torch.no_grad():
+        assert not torch.allclose(attention(grid, tokens), attention(shuffled, tokens))
+
+
+def test_beam_search_works_with_attention(attention):
+    """Beam search reorders the batch-first attention state; beam 1 must still equal greedy."""
+    grid = torch.randn(4, 49, 16)
+    g, b = greedy_ids(attention, grid, max_len=8), beam_ids(attention, grid, beam_size=1, max_len=8)
+    assert torch.equal(g, b[:, :g.shape[1]])
+    assert beam_ids(attention, grid, beam_size=3, max_len=8).shape[0] == 4
+
+
+def test_attention_learns_a_tiny_batch():
+    torch.manual_seed(0)
+    dec = AttentionDecoder(len(WORDS), feature_dim=16, embed_dim=16, hidden_dim=32, dropout=0.0)
+    grid = torch.randn(4, 49, 16)
+    tokens = torch.tensor([[START_ID, A, C, END_ID], [START_ID, B, END_ID, PAD_ID],
+                           [START_ID, A, B, END_ID], [START_ID, C, END_ID, PAD_ID]])
+    opt = torch.optim.Adam(dec.parameters(), lr=0.01)
+    loss_fn = torch.nn.CrossEntropyLoss(ignore_index=PAD_ID)
+    losses = []
+    for _ in range(60):
+        loss = loss_fn(dec(grid, tokens[:, :-1]).reshape(-1, len(WORDS)), tokens[:, 1:].reshape(-1))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+    assert losses[-1] < 0.2 * losses[0]

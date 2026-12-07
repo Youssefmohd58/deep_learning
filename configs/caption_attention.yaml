@@ -1,0 +1,10 @@
+# Task 3.5 experiment: LSTM with attention over the 7x7 EfficientNet-B0 grid (show, attend and tell).
+base: caption.yaml
+
+model:
+  decoder: attention
+  feature_type: grid              # [49, 1280] per image instead of the pooled [1280]
+  attention_dim: 512
+
+training:
+  checkpoint_name: caption_attention_best.pt

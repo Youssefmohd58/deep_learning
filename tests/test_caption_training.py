@@ -172,3 +172,58 @@ def test_generate_captions_rejects_unknown_methods(trained):
     assert len(generate_captions(decoder, torch.randn(5, 512), vocab, 'greedy', batch_size=2)) == 5
     with pytest.raises(ValueError):
         generate_captions(decoder, torch.randn(1, 512), vocab, 'sample')
+
+
+# ---- 3.5 experiment batch ----
+
+def test_validation_split_evaluation(trained):
+    from src.captioning.evaluate import evaluate_captioning
+    from src.utils.config import apply_overrides
+
+    cfg, data, ckpt, _ = trained
+    result = evaluate_captioning(apply_overrides(cfg, ['evaluation.split=validation']), ckpt, data=data, device='cpu')
+    assert result['split'] == 'validation' and result['images'] == 10       # 25% of the 40 fake images
+    out = Path(cfg['project']['output_dir']) / 'caption' / 'evaluation' / 'caption_lstm_best_beam3_validation'
+    assert (out / 'validation_captions.csv').is_file()
+
+
+def test_experiment_batch_caches_trains_compares_and_tests_once(tmp_path, tiny_cfg, fake_hf):
+    """Three experiments end to end on the fake data, starting with no feature cache at all."""
+    import pandas as pd
+    from src.captioning.experiments import run_experiments
+
+    encoder = save_checkpoint(tmp_path / 'scratch.pt', build_model('scratch_cnn', num_classes=4, pretrained=False),
+                              'scratch_cnn', [f'class_{i}' for i in range(4)], image_size=SIZE)
+    vocab = Vocabulary.build(fake_hf.captions[0].split('\n'), min_freq=1).save(tmp_path / 'vocab.json')
+    overrides = [f'data.split_manifest={tiny_cfg["data"]["split_manifest"]}',
+                 f'data.features_dir={(tmp_path / "features").as_posix()}', f'data.vocab_file={vocab.as_posix()}',
+                 f'model.encoder_checkpoint={encoder.as_posix()}', 'data.batch_size=16', 'model.embed_dim=8',
+                 'model.hidden_dim=16', 'model.attention_dim=16', 'training.epochs=2',
+                 f'project.output_dir={(tmp_path / "out").as_posix()}',
+                 f'project.checkpoint_dir={(tmp_path / "ckpt").as_posix()}', 'tracking.enabled=false']
+    data = {'train': fake_hf, 'test': fake_hf}
+    names = ['lstm_effnet', 'gru_effnet', 'attention_effnet']
+    result = run_experiments(names, overrides=overrides, data=data, device='cpu', tracking=False)
+
+    out = tmp_path / 'out' / 'caption' / 'experiments'
+    table = pd.read_csv(out / 'comparison.csv')
+    assert len(table) == 9 and set(table['experiment']) == set(names)          # 3 models x 3 decodings
+    assert set(table['decoding']) == {'greedy', 'beam3', 'beam5'}
+    assert table['bleu4'].is_monotonic_decreasing and (out / 'comparison.png').is_file()
+    selection = json.loads((out / 'selection.json').read_text())
+    assert selection['selected_experiment'] == table['experiment'][0] and selection['test']['images'] == 40
+    assert result['test']['split'] == 'test'
+    for split in ('train', 'validation', 'test'):
+        assert (tmp_path / 'features' / f'{split}.pt').is_file()
+
+    # a second run reuses the checkpoints instead of retraining
+    before = {p: p.stat().st_mtime for p in (tmp_path / 'ckpt').glob('*.pt')}
+    run_experiments(['gru_effnet'], overrides=overrides, data=data, device='cpu', tracking=False, run_test=False)
+    assert {p: p.stat().st_mtime for p in (tmp_path / 'ckpt').glob('*.pt')} == before
+
+
+def test_unknown_experiment_is_rejected():
+    from src.captioning.experiments import run_experiments
+
+    with pytest.raises(ValueError, match='Unknown experiment'):
+        run_experiments(['transformer_effnet'], data={})

@@ -26,7 +26,7 @@ import torch
 
 from src.captioning.generate import beam_ids, greedy_ids
 from src.captioning.inference import load_decoder
-from src.captioning.train import _relative, load_caption_split
+from src.captioning.train import HF_SPLIT, _relative, load_caption_split
 from src.captioning.vocab import tokenize
 from src.evaluation.generation_metrics import bleu, rouge_l
 from src.utils.config import output_dir, project_path
@@ -59,25 +59,33 @@ def _example_figure(hf, rows: pd.DataFrame, references, path):
 
 def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=None,
                         examples_per_group: int = 6) -> dict:
-    """Score one selected caption checkpoint once on the test split and save captions and examples."""
+    """Score one caption checkpoint on one split and save captions and examples.
+
+    The split is `evaluation.split` in the config: 'test' (default; the single final run of the
+    selected model) or 'validation' (task 3.5 experiments, where models and decoding settings
+    are compared without touching the test set).
+    """
     device = torch.device(device) if device is not None else get_device()
     checkpoint = project_path(checkpoint)
     payload, decoder, vocab = load_decoder(checkpoint, device)
     g = cfg.get('generation', {})
     method, beam_size = g.get('method', 'beam'), int(g.get('beam_size', 3))
     max_len = int(cfg['data'].get('max_caption_len', payload.get('max_len', 30)))
+    split = cfg.get('evaluation', {}).get('split', 'test')
+    if split not in ('validation', 'test'):
+        raise ValueError(f"evaluation.split must be 'validation' or 'test', got {split!r}")
 
-    # read the test cache the decoder was trained on, as the same feature type
+    # read the cache the decoder was trained on, as the same feature type
     trained = payload.get('config', {})
     eval_cfg = {**cfg, 'data': {**cfg['data'], 'features_dir': trained.get('data', {}).get(
                     'features_dir', cfg['data']['features_dir'])},
                 'model': {**cfg['model'], 'feature_type': payload.get('feature_type', 'pooled')}}
     if data is None:
         from src.data.hf import load_cub
-        data = load_cub(cfg, ('test',))
-    features, captions, meta = load_caption_split(eval_cfg, 'test', data)
+        data = load_cub(cfg, (HF_SPLIT[split],))
+    features, captions, meta = load_caption_split(eval_cfg, split, data)
     if meta['architecture'] != payload['encoder']['architecture'] or int(features.shape[-1]) != payload['feature_dim']:
-        raise ValueError(f"The test cache in {eval_cfg['data']['features_dir']} comes from "
+        raise ValueError(f"The {split} cache in {eval_cfg['data']['features_dir']} comes from "
                          f"{meta['architecture']!r}, but the decoder was trained on "
                          f"{payload['encoder']['architecture']!r} features")
 
@@ -87,7 +95,7 @@ def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=
     scores = bleu(references, hypotheses)
     scores['rouge_l'] = rouge_l(references, hypotheses)
 
-    hf = data['test']
+    hf = data[HF_SPLIT[split]]
     names = hf['file_name'] if 'file_name' in hf.column_names else None   # column read: no image decoding
     frame = pd.DataFrame({
         'hf_row': meta['ids'],
@@ -107,8 +115,9 @@ def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=
                 'unk_share': sum(h.count('<unk>') for h in hypotheses) / max(1, sum(len(h) for h in hypotheses))}
 
     name = f'{checkpoint.stem}_{method}' + (f'{beam_size}' if method == 'beam' else '')
+    name += '_validation' if split == 'validation' else ''
     out = output_dir(cfg, 'caption', 'evaluation', name)
-    frame.to_csv(out / 'test_captions.csv', index=False)
+    frame.to_csv(out / f'{split}_captions.csv', index=False)
     ranked = frame.sort_values('rouge_l', kind='stable')
     k = min(examples_per_group, len(frame))
     figures = {'best_examples': _example_figure(hf, ranked.tail(k).iloc[::-1], captions, out / 'best_examples.png'),
@@ -116,7 +125,7 @@ def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=
     from src.visualization.generation import plot_caption_lengths
     figures['caption_lengths'] = plot_caption_lengths(hypotheses, references, out / 'caption_lengths.png')
 
-    summary = {'task': 'caption', 'checkpoint': _relative(checkpoint), 'decoder': payload['decoder'],
+    summary = {'task': 'caption', 'split': split, 'checkpoint': _relative(checkpoint), 'decoder': payload['decoder'],
                'feature_type': payload.get('feature_type', 'pooled'), 'encoder': meta['architecture'],
                'method': method, 'beam_size': beam_size if method == 'beam' else None, 'max_len': max_len,
                'images': len(frame), 'images_dropped': meta['images_dropped'], **scores, **analysis,

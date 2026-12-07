@@ -1,0 +1,8 @@
+# Task 3.5 experiment: GRU instead of LSTM (everything else as the baseline in caption.yaml).
+base: caption.yaml
+
+model:
+  decoder: gru
+
+training:
+  checkpoint_name: caption_gru_best.pt

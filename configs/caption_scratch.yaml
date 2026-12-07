@@ -1,0 +1,12 @@
+# Task 3.5 experiment: baseline LSTM on features from the Milestone 1 scratch CNN instead of EfficientNet-B0.
+base: caption.yaml
+
+model:
+  encoder: scratch_cnn
+  encoder_checkpoint: checkpoints/scratch_cnn_best.pt
+
+data:
+  features_dir: outputs/features/scratch_cnn
+
+training:
+  checkpoint_name: caption_lstm_scratch_best.pt
