@@ -294,6 +294,23 @@ def cmd_gradcam(args):
     print('Saved Grad-CAM:', plot_single(loaded, x, path, args.class_id))
 
 
+def cmd_demo(args):
+    from src.data.hf import load_class_names
+    from src.demo import run_demo
+    from src.utils.config import output_dir
+
+    if not 1 <= args.top_k <= 200:
+        raise SystemExit('--top-k must be between 1 and 200')
+    cfg = _config(args)
+    out = Path(args.output_dir) if args.output_dir else output_dir(cfg, 'demo')
+    try:
+        return run_demo(args.image, out, top_k=args.top_k, method=args.method, beam_size=args.beam_size,
+                        classifier=args.classifier or None, colorizer=args.colorizer or None,
+                        captioner=args.captioner or None, class_names=load_class_names(cfg))
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(f'demo: {exc}') from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--task', choices=TASKS, default='classification',
@@ -373,6 +390,19 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             p.add_argument('--class-id', type=int, help='Class to explain (default: the predicted class)')
         p.set_defaults(func=func)
+
+    from src.demo import DEFAULTS as DEMO_DEFAULTS
+    p = sub.add_parser('demo', parents=[common],
+                       help='End to end: top-5 species, colourised copy and caption in one figure (task 3.9)')
+    p.add_argument('--image', nargs='+', required=True, help='Photo(s) and/or folder(s) of photos')
+    p.add_argument('--output-dir', help='Where to save the figures and JSON (default: outputs/demo)')
+    for model in ('classifier', 'colorizer', 'captioner'):
+        p.add_argument(f'--{model}', default=DEMO_DEFAULTS[model],
+                       help=f'{model} checkpoint (default: {DEMO_DEFAULTS[model]}; "" skips it)')
+    p.add_argument('--top-k', type=int, default=5)
+    p.add_argument('--method', choices=['beam', 'greedy'], default='beam', help='Caption decoding')
+    p.add_argument('--beam-size', type=int, default=3)
+    p.set_defaults(func=cmd_demo)
     return parser
 
 
