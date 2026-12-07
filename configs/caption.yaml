@@ -28,6 +28,7 @@ training:
   lr: 0.001
   weight_decay: 0.0
   grad_clip: 5.0
+  patience: 5                     # stop after 5 epochs without a better validation BLEU-4
   checkpoint_name: caption_lstm_best.pt
 
 generation:
