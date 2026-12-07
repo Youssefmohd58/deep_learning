@@ -3,12 +3,15 @@
     python -m src.captioning.experiments
 
 1. caches the features each experiment needs (skipped when the files already exist);
-2. trains one decoder per config (skipped when its checkpoint already exists, unless --force),
-   each checkpoint chosen on validation BLEU-4 as in task 3.4;
+2. trains one decoder per config, each checkpoint chosen on validation loss as in task 3.4
+   (skipped when a checkpoint chosen the same way already exists, unless --force);
 3. scores every trained model on the VALIDATION split with greedy, beam 3 and beam 5;
 4. writes outputs/caption/experiments/comparison.csv and comparison.png;
-5. picks the best (model, decoding) pair on validation BLEU-4 and runs the single test
-   evaluation (task 3.6) for it, unless --no-test.
+5. picks the model with the lowest validation loss, then its decoding with the best validation
+   BLEU-4, and runs the single test evaluation (task 3.6) for that pair, unless --no-test.
+   The model is not picked on BLEU-4: with ~10 template-like references per image, BLEU-4
+   rewards generic captions (see src/captioning/train.py). All models share the vocabulary and
+   targets, so their validation losses are directly comparable.
 
 The comparisons answer the plan's questions: LSTM vs GRU, pooled vs attention over the 7x7
 grid, EfficientNet-B0 vs scratch CNN features, greedy vs beam search. Re-running after a crash
@@ -22,6 +25,7 @@ import time
 from pathlib import Path
 
 import pandas as pd
+import torch
 
 from src.utils.config import apply_overrides, checkpoint_dir, load_config, output_dir, project_path
 
@@ -40,6 +44,16 @@ METRICS = ('bleu1', 'bleu2', 'bleu3', 'bleu4', 'rouge_l')
 def _missing_cache(cfg) -> list[str]:
     root = project_path(cfg['data']['features_dir'])
     return [s for s in CACHE_SPLITS if not (root / f'{s}.pt').is_file()]
+
+
+def _needs_training(ckpt: Path, select_on: str) -> str | None:
+    """Why the checkpoint must be (re)trained, or None to reuse it."""
+    if not ckpt.is_file():
+        return 'no checkpoint yet'
+    found = torch.load(ckpt, map_location='cpu', weights_only=True).get('selected_on', 'bleu4')
+    if found != select_on:
+        return f'existing checkpoint was chosen on validation {found}, not {select_on}'
+    return None
 
 
 def _decoding_overrides(method: str, beam_size: int) -> list[str]:
@@ -93,10 +107,14 @@ def run_experiments(names=None, force: bool = False, run_test: bool = True, trac
             cache_features(cfg, cfg['model']['encoder_checkpoint'], cfg['data']['features_dir'],
                            splits=tuple(missing), device=device, data=data)
         ckpt = checkpoint_dir(cfg) / cfg['training']['checkpoint_name']
-        if force or not ckpt.is_file():
+        rule = cfg['training'].get('select_on', 'loss')
+        reason = 'forced' if force else _needs_training(ckpt, rule)
+        if reason:
+            print(f'[{name}] training ({reason})', flush=True)
             train_captioning(cfg, tracker=make_tracker(cfg, tracking), run_name=name, data=data, device=device)
         else:
             print(f'[{name}] using existing {ckpt} (pass --force to retrain)', flush=True)
+        val_loss = torch.load(ckpt, map_location='cpu', weights_only=True).get('best_val_loss')
         for method, beam in DECODING:
             val_cfg = apply_overrides(cfg, ['evaluation.split=validation', *_decoding_overrides(method, beam)])
             result = evaluate_captioning(val_cfg, ckpt, data=data, device=device)
@@ -104,20 +122,24 @@ def run_experiments(names=None, force: bool = False, run_test: bool = True, trac
                          'decoding': method if method == 'greedy' else f'beam{beam}',
                          'method': method, 'beam_size': beam, 'decoder': result['decoder'],
                          'feature_type': result['feature_type'], 'encoder': result['encoder'],
-                         **{m: result[m] for m in METRICS}, 'mean_length': result['mean_length'],
+                         'val_loss': val_loss, **{m: result[m] for m in METRICS}, 'mean_length': result['mean_length'],
                          'unique_caption_share': result['unique_caption_share'], 'checkpoint': str(ckpt)})
             print(f'[{name}] validation {rows[-1]["decoding"]}: BLEU-4 {result["bleu4"]:.4f} '
                   f'ROUGE-L {result["rouge_l"]:.4f}', flush=True)
 
     first = next(iter(configs.values()))
     out = output_dir(first, 'caption', 'experiments')
-    comparison = pd.DataFrame(rows).sort_values(['bleu4', 'rouge_l'], ascending=False, kind='stable')
+    # model with the lowest validation loss first; within a model, decodings by BLEU-4
+    comparison = pd.DataFrame(rows).sort_values(['val_loss', 'bleu4', 'rouge_l'], ascending=[True, False, False],
+                                                kind='stable').reset_index(drop=True)
     comparison.drop(columns='checkpoint').to_csv(out / 'comparison.csv', index=False)
     _plot(comparison, out / 'comparison.png')
     best = comparison.iloc[0].to_dict()
     print('\nValidation comparison (best first):')
-    print(comparison[['experiment', 'decoding', *METRICS]].to_string(index=False, float_format='%.4f'))
-    print(f'\nSelected on validation BLEU-4: {best["experiment"]} with {best["decoding"]}', flush=True)
+    print(comparison[['experiment', 'decoding', 'val_loss', *METRICS, 'unique_caption_share']]
+          .to_string(index=False, float_format='%.4f'))
+    print(f'\nSelected: {best["experiment"]} (lowest validation loss) with {best["decoding"]} '
+          '(best validation BLEU-4 for that model)', flush=True)
 
     test = None
     if run_test:
@@ -126,7 +148,8 @@ def run_experiments(names=None, force: bool = False, run_test: bool = True, trac
         test = evaluate_captioning(test_cfg, best['checkpoint'], data=data, device=device)
         print(f'Test (run once): BLEU-4 {test["bleu4"]:.4f} ROUGE-L {test["rouge_l"]:.4f}', flush=True)
     selection = {'selected_experiment': best['experiment'], 'selected_decoding': best['decoding'],
-                 'selected_on': 'validation bleu4', **{f'validation_{m}': best[m] for m in METRICS},
+                 'selected_on': 'model: validation loss; decoding: validation bleu4',
+                 'validation_loss': best['val_loss'], **{f'validation_{m}': best[m] for m in METRICS},
                  'test': {m: test[m] for m in (*METRICS, 'images')} if test else None,
                  'minutes': (time.perf_counter() - started) / 60}
     (out / 'selection.json').write_text(json.dumps(selection, indent=2), encoding='utf-8')

@@ -34,14 +34,16 @@ from src.utils.seed import get_device
 
 
 def generate_captions(decoder, features, vocab, method: str = 'beam', beam_size: int = 3,
-                      max_len: int = 30, batch_size: int = 128, device='cpu') -> list[list[str]]:
+                      max_len: int = 30, batch_size: int = 128, device='cpu',
+                      no_repeat_ngram: int = 0) -> list[list[str]]:
     """Captions (as word lists) for every row of features, generated in batches."""
     if method not in ('greedy', 'beam'):
         raise ValueError(f"generation.method must be 'greedy' or 'beam', got {method!r}")
     words = []
     for start in range(0, len(features), batch_size):
         feats = features[start:start + batch_size].to(device)
-        ids = greedy_ids(decoder, feats, max_len) if method == 'greedy' else beam_ids(decoder, feats, beam_size, max_len)
+        ids = (greedy_ids(decoder, feats, max_len, no_repeat_ngram) if method == 'greedy'
+               else beam_ids(decoder, feats, beam_size, max_len, no_repeat_ngram=no_repeat_ngram))
         words += [vocab.decode(row).split() for row in ids.cpu().tolist()]
     return words
 
@@ -72,6 +74,7 @@ def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=
     payload, decoder, vocab = load_decoder(checkpoint, device)
     g = cfg.get('generation', {})
     method, beam_size = g.get('method', 'beam'), int(g.get('beam_size', 3))
+    no_repeat = int(g.get('no_repeat_ngram', 0) or 0)
     max_len = int(cfg['data'].get('max_caption_len', payload.get('max_len', 30)))
     split = cfg.get('evaluation', {}).get('split', 'test')
     if split not in ('validation', 'test'):
@@ -92,7 +95,7 @@ def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=
                          f"{payload['encoder']['architecture']!r} features")
 
     hypotheses = generate_captions(decoder, features, vocab, method, beam_size, max_len,
-                                   int(cfg['data'].get('batch_size', 64)), device)
+                                   int(cfg['data'].get('batch_size', 64)), device, no_repeat)
     references = [[tokenize(c) for c in group] for group in captions]
     scores = bleu(references, hypotheses)
     scores['rouge_l'] = rouge_l(references, hypotheses)
@@ -130,6 +133,8 @@ def evaluate_captioning(cfg: dict, checkpoint, data: dict | None = None, device=
     summary = {'task': 'caption', 'split': split, 'checkpoint': _relative(checkpoint), 'decoder': payload['decoder'],
                'feature_type': payload.get('feature_type', 'pooled'), 'encoder': meta['architecture'],
                'method': method, 'beam_size': beam_size if method == 'beam' else None, 'max_len': max_len,
+               'no_repeat_ngram': no_repeat, 'selected_on': payload.get('selected_on', 'bleu4'),
+               'best_val_loss': payload.get('best_val_loss'),
                'images': len(frame), 'images_dropped': meta['images_dropped'], **scores, **analysis,
                'best_val_bleu4': payload.get('best_val_bleu4'), 'split_sha256': payload.get('split_sha256'),
                **{key: _relative(path) for key, path in figures.items()}}

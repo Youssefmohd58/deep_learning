@@ -91,11 +91,13 @@ def load_captioner(path, device='cpu', encoder_checkpoint=None) -> Captioner:
                      device=device, generation=payload.get('generation', {}))
 
 
-def caption_image(captioner: Captioner, image, method: str = 'beam', beam_size: int = 3, max_len: int = 30) -> str:
-    """One PIL image -> one caption string."""
+def caption_image(captioner: Captioner, image, method: str = 'beam', beam_size: int = 3, max_len: int = 30,
+                  no_repeat_ngram: int | None = None) -> str:
+    """One PIL image -> one caption string (no_repeat_ngram defaults to the checkpoint's setting)."""
     features = captioner.features(image)
+    n = int(captioner.generation.get('no_repeat_ngram', 0) if no_repeat_ngram is None else no_repeat_ngram)
     if method == 'greedy':
-        return greedy_decode(captioner.decoder, features, captioner.vocab, max_len)[0]
+        return greedy_decode(captioner.decoder, features, captioner.vocab, max_len, n)[0]
     if method == 'beam':
-        return beam_search(captioner.decoder, features, captioner.vocab, beam_size, max_len)[0]
+        return beam_search(captioner.decoder, features, captioner.vocab, beam_size, max_len, no_repeat_ngram=n)[0]
     raise ValueError(f"method must be 'greedy' or 'beam', got {method!r}")
