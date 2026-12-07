@@ -4,9 +4,251 @@ Contract (the CLI, task 3.8, calls this exactly like src.training.trainer.train_
     summary = train_captioning(cfg, tracker=tracker, run_name=run_name)
 `cfg` comes from configs/caption.yaml; `summary` is a dict of final metrics plus the
 checkpoint path. Every run is logged through the tracker (MLflow) like Milestone 1.
+
+How a run works:
+* features come from the cache written by task 3.1 (outputs/features/<encoder>/<split>.pt);
+  the encoder is frozen, so only the decoder trains;
+* captions come from the same Hugging Face rows as the cached ids, cleaned exactly like the
+  Milestone 1 EDA (src.data.captions) and tokenised with Member 1's vocabulary;
+* teacher forcing: the decoder reads <start> w1 .. wn and is trained to predict w1 .. wn <end>
+  with cross-entropy (padding ignored);
+* after every epoch the validation split is scored twice: teacher-forced loss, and BLEU-4 of
+  greedy captions against all reference captions. The checkpoint with the best validation
+  BLEU-4 is kept (the test split is never used here; that is task 3.6).
 """
 from __future__ import annotations
 
+import copy
+import json
+import math
+import time
+from pathlib import Path
 
-def train_captioning(cfg: dict, tracker=None, run_name: str | None = None) -> dict:
-    raise NotImplementedError('Task 3.4 (Member 3): train_captioning')
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+
+from src.captioning.dataset import CaptionDataset, collate_captions
+from src.captioning.decoder import build_decoder
+from src.captioning.features import load_features
+from src.captioning.generate import greedy_ids
+from src.captioning.vocab import PAD_ID, Vocabulary
+from src.data.captions import clean_captions, split_captions
+from src.evaluation.generation_metrics import bleu
+from src.utils.config import checkpoint_dir, output_dir, project_path
+from src.utils.seed import get_device, seed_everything
+from src.utils.tracking import NullTracker, flatten
+
+CHECKPOINT_FORMAT = 'cub200-caption-v1'
+HF_SPLIT = {'train': 'train', 'validation': 'train', 'test': 'test'}   # validation rows live in CUB train
+DECODER_ARGS = ('embed_dim', 'hidden_dim', 'num_layers', 'dropout')
+
+
+def load_caption_split(cfg: dict, split: str, data: dict | None = None) -> tuple[torch.Tensor, list[list[str]], dict]:
+    """(features [N, F] or [N, 49, F], cleaned captions per image, cache metadata) for one split.
+
+    Rows follow the feature cache; an image whose captions are all removed by cleaning is dropped
+    (it would have no reference to train on or to score against).
+    """
+    from src.data.split import load_split
+
+    payload = load_features(Path(cfg['data']['features_dir']) / f'{split}.pt')
+    if payload.get('split') not in (None, split):
+        raise ValueError(f"{split}.pt holds the {payload['split']!r} split")
+    if data is None:
+        from src.data.hf import load_cub
+        data = load_cub(cfg, (HF_SPLIT[split],))
+    hf = data[HF_SPLIT[split]]
+    if split != 'test':
+        # the cache must come from the same fixed train/validation split as this run
+        _, _, split_sha = load_split(cfg, np.asarray(hf['label'], dtype=int))
+        if payload.get('split_sha256') and payload['split_sha256'] != split_sha:
+            raise ValueError(f'{split}.pt was cached with a different train/validation split '
+                             f'({payload["split_sha256"][:12]} vs {split_sha[:12]}); re-run cache-features')
+
+    feature_type = cfg['model'].get('feature_type', 'pooled')
+    if feature_type not in ('pooled', 'grid'):
+        raise ValueError(f"model.feature_type must be 'pooled' or 'grid', got {feature_type!r}")
+    features = payload[feature_type]
+    descriptions = hf['description']
+    captions = [clean_captions(split_captions(descriptions[int(i)]))[0] for i in payload['ids'].tolist()]
+    keep = [i for i, group in enumerate(captions) if group]
+    if len(keep) != len(captions):
+        features, captions = features[keep], [captions[i] for i in keep]
+    meta = {k: payload.get(k) for k in ('architecture', 'checkpoint', 'image_size', 'feature_dim',
+                                        'grid_size', 'split_sha256')}
+    meta['images_dropped'] = len(payload['ids']) - len(keep)
+    return features, captions, meta
+
+
+def _teacher_forced(decoder, features, tokens, device, criterion):
+    features, tokens = features.to(device, non_blocking=True), tokens.to(device, non_blocking=True)
+    logits = decoder(features, tokens[:, :-1])
+    targets = tokens[:, 1:]
+    loss = criterion(logits.reshape(-1, logits.shape[-1]).float(), targets.reshape(-1))
+    return loss, int((targets != PAD_ID).sum())
+
+
+def _train_epoch(decoder, loader, device, optimizer, criterion, grad_clip):
+    decoder.train()
+    loss_sum, words = 0.0, 0
+    for features, tokens, _ in loader:
+        loss, n = _teacher_forced(decoder, features, tokens, device, criterion)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        if grad_clip:
+            nn.utils.clip_grad_norm_(decoder.parameters(), grad_clip)
+        optimizer.step()
+        loss_sum += float(loss.detach()) * n
+        words += n
+    return loss_sum / max(words, 1)
+
+
+@torch.inference_mode()
+def _validate(decoder, loader, dataset, features, vocab, device, criterion, max_len, batch_size):
+    """Teacher-forced loss per word, and corpus BLEU of greedy captions (one per image)."""
+    decoder.eval()
+    loss_sum, words = 0.0, 0
+    for feats, tokens, _ in loader:
+        loss, n = _teacher_forced(decoder, feats, tokens, device, criterion)
+        loss_sum += float(loss) * n
+        words += n
+    hypotheses = []
+    for start in range(0, len(features), batch_size):
+        ids = greedy_ids(decoder, features[start:start + batch_size].to(device), max_len)
+        hypotheses += [vocab.decode(row).split() for row in ids.cpu().tolist()]
+    references = [dataset.references(i) for i in range(dataset.num_images)]
+    loss = loss_sum / max(words, 1)
+    return {'loss': loss, 'perplexity': math.exp(min(loss, 50)), **bleu(references, hypotheses),
+            'mean_length': float(np.mean([len(h) for h in hypotheses]))}, hypotheses
+
+
+def _plot_history(history: pd.DataFrame, path: Path, run_name: str) -> Path:
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    axes[0].plot(history['epoch'], history['train_loss'], label='train')
+    axes[0].plot(history['epoch'], history['val_loss'], label='validation')
+    axes[0].set(title='Cross-entropy per word (teacher forcing)', xlabel='Epoch', ylabel='Loss')
+    axes[0].legend()
+    for n in (1, 4):
+        axes[1].plot(history['epoch'], history[f'val_bleu{n}'], label=f'BLEU-{n}')
+    axes[1].set(title='Validation BLEU (greedy captions)', xlabel='Epoch', ylabel='BLEU')
+    axes[1].legend()
+    fig.suptitle(run_name)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
+
+def _relative(path) -> str:
+    path = Path(path).resolve()
+    try:
+        return path.relative_to(project_path('.').resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data: dict | None = None,
+                     device=None) -> dict:
+    """Train the configured decoder on cached features; keep the best validation-BLEU-4 epoch.
+
+    data/device are for tests (fake dataset, CPU); the CLI leaves them as None.
+    """
+    tracker = tracker or NullTracker()
+    seed = int(cfg.get('seed', 42))
+    seed_everything(seed)
+    device = torch.device(device) if device is not None else get_device()
+    d, m, t, g = cfg['data'], cfg['model'], cfg['training'], cfg.get('generation', {})
+    max_len = int(d.get('max_caption_len', 30))
+    batch_size = int(d.get('batch_size', 64))
+
+    vocab = Vocabulary.load(project_path(d['vocab_file']))
+    train_feats, train_caps, meta = load_caption_split(cfg, 'train', data)
+    val_feats, val_caps, val_meta = load_caption_split(cfg, 'validation', data)
+    train_ds = CaptionDataset(train_feats, train_caps, vocab, max_len)
+    val_ds = CaptionDataset(val_feats, val_caps, vocab, max_len)
+    generator = torch.Generator().manual_seed(seed)
+    train_loader = torch.utils.data.DataLoader(train_ds, batch_size, shuffle=True, generator=generator,
+                                               collate_fn=collate_captions)
+    val_loader = torch.utils.data.DataLoader(val_ds, batch_size, shuffle=False, collate_fn=collate_captions)
+
+    name = m.get('decoder', 'lstm')
+    decoder_args = {k: m[k] for k in DECODER_ARGS if k in m}
+    feature_dim = int(train_feats.shape[-1])
+    decoder = build_decoder(name, len(vocab), feature_dim, **decoder_args).to(device)
+    optimizer = torch.optim.AdamW(decoder.parameters(), lr=float(t.get('lr', 1e-3)),
+                                  weight_decay=float(t.get('weight_decay', 0.0)))
+    criterion = nn.CrossEntropyLoss(ignore_index=PAD_ID, label_smoothing=float(t.get('label_smoothing', 0.0)))
+    epochs, patience = int(t.get('epochs', 15)), t.get('patience')
+    grad_clip = float(t.get('grad_clip', 0) or 0)
+
+    run_name = run_name or f'caption_{name}_{m.get("feature_type", "pooled")}_{meta["architecture"]}'
+    out = output_dir(cfg, 'caption', run_name)
+    rows, best = [], {'bleu4': -1.0, 'state': None, 'epoch': 0, 'hypotheses': None}
+    started = time.perf_counter()
+    with tracker.run(run_name, tags={'task': 'caption', 'decoder': name, 'encoder': str(meta['architecture'])}):
+        tracker.log_params({**flatten('training', t), **flatten('model', m),
+                            'data.batch_size': batch_size, 'data.max_caption_len': max_len,
+                            'data.vocab_size': len(vocab), 'data.train_images': train_ds.num_images,
+                            'data.train_captions': len(train_ds), 'data.val_images': val_ds.num_images,
+                            'data.val_captions': len(val_ds), 'encoder.checkpoint': meta['checkpoint'],
+                            'split_sha256': meta['split_sha256'], 'seed': seed, 'device': str(device),
+                            'decoder.parameters': sum(p.numel() for p in decoder.parameters())})
+        for epoch in range(1, epochs + 1):
+            tick = time.perf_counter()
+            train_loss = _train_epoch(decoder, train_loader, device, optimizer, criterion, grad_clip)
+            val, hypotheses = _validate(decoder, val_loader, val_ds, val_feats, vocab, device, criterion,
+                                        max_len, batch_size)
+            row = {'epoch': epoch, 'train_loss': train_loss, 'val_loss': val['loss'],
+                   'val_perplexity': val['perplexity'], **{f'val_bleu{n}': val[f'bleu{n}'] for n in range(1, 5)},
+                   'val_mean_length': val['mean_length'], 'seconds': time.perf_counter() - tick}
+            rows.append(row)
+            tracker.log_metrics({k: v for k, v in row.items() if k != 'epoch'}, step=epoch)
+            improved = row['val_bleu4'] > best['bleu4']
+            if improved:
+                best.update(bleu4=row['val_bleu4'], epoch=epoch, hypotheses=hypotheses,
+                            state=copy.deepcopy({k: v.detach().cpu() for k, v in decoder.state_dict().items()}))
+            print(f'Epoch {epoch}/{epochs} train loss {train_loss:.3f} | val loss {val["loss"]:.3f} '
+                  f'| val BLEU-1 {val["bleu1"]:.3f} BLEU-4 {val["bleu4"]:.3f} | {row["seconds"]:.1f}s'
+                  f'{" *best*" if improved else ""}', flush=True)
+            if patience is not None and epoch - best['epoch'] >= int(patience):
+                print(f'Early stop: no BLEU-4 improvement for {patience} epochs', flush=True)
+                break
+
+        history = pd.DataFrame(rows)
+        history.to_csv(out / 'history.csv', index=False)
+        curves = _plot_history(history, out / 'learning_curves.png', run_name)
+        examples = [{'image_index': i, 'generated': ' '.join(best['hypotheses'][i]), 'references': val_caps[i]}
+                    for i in range(min(20, len(val_caps)))]
+        (out / 'validation_examples.json').write_text(json.dumps(examples, indent=2), encoding='utf-8')
+
+        save_path = checkpoint_dir(cfg) / t.get('checkpoint_name', f'caption_{name}_best.pt')
+        torch.save({'format': CHECKPOINT_FORMAT, 'task': 'caption',
+                    'decoder': name, 'decoder_args': decoder_args, 'feature_dim': feature_dim,
+                    'feature_type': m.get('feature_type', 'pooled'), 'model_state_dict': best['state'],
+                    'vocab': vocab.words, 'max_len': max_len,
+                    'encoder': {'architecture': meta['architecture'], 'checkpoint': meta['checkpoint'],
+                                'image_size': meta['image_size']},
+                    'generation': {'method': g.get('method', 'beam'), 'beam_size': int(g.get('beam_size', 3))},
+                    'epoch': best['epoch'], 'best_val_bleu4': best['bleu4'], 'split_sha256': meta['split_sha256'],
+                    'config': json.loads(json.dumps({'model': m, 'data': d, 'training': t}, default=str))},
+                   save_path)
+        best_row = rows[best['epoch'] - 1]
+        summary = {'task': 'caption', 'decoder': name, 'feature_type': m.get('feature_type', 'pooled'),
+                   'encoder': meta['architecture'], 'run_name': run_name, 'epochs_run': len(rows),
+                   'best_epoch': best['epoch'], **{k: best_row[k] for k in best_row if k.startswith('val_')},
+                   'vocab_size': len(vocab), 'train_images': train_ds.num_images, 'val_images': val_ds.num_images,
+                   'images_dropped': meta['images_dropped'] + val_meta['images_dropped'],
+                   'duration_seconds': time.perf_counter() - started, 'split_sha256': meta['split_sha256'],
+                   'checkpoint': _relative(save_path)}
+        (out / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        tracker.log_metrics({'best_val_bleu4': best['bleu4'], 'duration_seconds': summary['duration_seconds']})
+        for path in (out / 'history.csv', curves, out / 'validation_examples.json'):
+            tracker.log_artifact(path)
+        tracker.log_params({'checkpoint_path': str(save_path)})
+    return summary
