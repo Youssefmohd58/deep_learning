@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from math import exp, log, log10
+from math import exp, isfinite, log, log10
 
 import torch
 from torch.nn import functional as F
@@ -19,6 +19,19 @@ def psnr(pred: torch.Tensor, target: torch.Tensor, data_range: float = 1.0) -> f
     pred, target = _image_pair(pred, target)
     mse = (pred - target).square().mean().item()
     return 20 * log10(data_range) - 10 * log10(mse) if mse else float('inf')
+
+
+def psnr_from_sse(squared_error_sum: float, value_count: int,
+                   data_range: float = 1.0) -> float:
+    """Compute dataset-wide PSNR from pooled squared RGB error and value count."""
+    if isinstance(value_count, bool) or not isinstance(value_count, int) or value_count <= 0:
+        raise ValueError('value_count must be a positive integer')
+    if not isfinite(squared_error_sum) or squared_error_sum < 0:
+        raise ValueError('squared_error_sum must be finite and nonnegative')
+    if not isfinite(data_range) or data_range <= 0:
+        raise ValueError('data_range must be finite and positive')
+    mse = squared_error_sum / value_count
+    return float('inf') if mse == 0 else 20 * log10(data_range) - 10 * log10(mse)
 
 
 def mae(pred: torch.Tensor, target: torch.Tensor) -> float:
