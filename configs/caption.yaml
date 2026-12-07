@@ -28,9 +28,11 @@ training:
   lr: 0.001
   weight_decay: 0.0
   grad_clip: 5.0
-  patience: 5                     # stop after 5 epochs without a better validation BLEU-4
+  select_on: loss                 # keep the epoch with the lowest validation loss (or bleu4)
+  patience: 5                     # stop after 5 epochs without a better validation loss
   checkpoint_name: caption_lstm_best.pt
 
 generation:
   method: beam                    # greedy | beam
   beam_size: 3
+  no_repeat_ngram: 3              # never repeat a 3-word phrase ("a long neck ... a long neck"); 0 = off

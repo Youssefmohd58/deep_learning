@@ -12,9 +12,16 @@ How a run works:
   Milestone 1 EDA (src.data.captions) and tokenised with Member 1's vocabulary;
 * teacher forcing: the decoder reads <start> w1 .. wn and is trained to predict w1 .. wn <end>
   with cross-entropy (padding ignored);
-* after every epoch the validation split is scored twice: teacher-forced loss, and BLEU-4 of
-  greedy captions against all reference captions. The checkpoint with the best validation
-  BLEU-4 is kept (the test split is never used here; that is task 3.6).
+* after every epoch the validation split is scored: teacher-forced loss, BLEU-1..4 of greedy
+  captions against all reference captions, and the share of distinct captions. The epoch with
+  the lowest validation loss is kept (training.select_on: loss), and early stopping watches the
+  same number. The test split is never used here; that is task 3.6.
+
+Why loss and not BLEU-4: CUB captions follow one template and every image has about ten
+references, so a generic sentence ("this bird has a white belly and a long bill") already
+matches many 4-grams. In the first full run BLEU-4 peaked after one epoch, on a model that gave
+the same few captions to every bird, while the validation loss kept improving for five more
+epochs. `training.select_on: bleu4` keeps the old rule for comparison.
 """
 from __future__ import annotations
 
@@ -43,6 +50,8 @@ from src.utils.tracking import NullTracker, flatten
 CHECKPOINT_FORMAT = 'cub200-caption-v1'
 HF_SPLIT = {'train': 'train', 'validation': 'train', 'test': 'test'}   # validation rows live in CUB train
 DECODER_ARGS = ('embed_dim', 'hidden_dim', 'num_layers', 'dropout', 'attention_dim')
+# how an epoch is scored for checkpoint selection and early stopping (higher is better)
+SELECT_ON = {'loss': lambda row: -row['val_loss'], 'bleu4': lambda row: row['val_bleu4']}
 
 
 def load_caption_split(cfg: dict, split: str, data: dict | None = None) -> tuple[torch.Tensor, list[list[str]], dict]:
@@ -107,8 +116,9 @@ def _train_epoch(decoder, loader, device, optimizer, criterion, grad_clip):
 
 
 @torch.inference_mode()
-def _validate(decoder, loader, dataset, features, vocab, device, criterion, max_len, batch_size):
-    """Teacher-forced loss per word, and corpus BLEU of greedy captions (one per image)."""
+def _validate(decoder, loader, dataset, features, vocab, device, criterion, max_len, batch_size,
+              no_repeat_ngram=0):
+    """Teacher-forced loss per word, corpus BLEU and diversity of greedy captions (one per image)."""
     decoder.eval()
     loss_sum, words = 0.0, 0
     for feats, tokens, _ in loader:
@@ -117,12 +127,13 @@ def _validate(decoder, loader, dataset, features, vocab, device, criterion, max_
         words += n
     hypotheses = []
     for start in range(0, len(features), batch_size):
-        ids = greedy_ids(decoder, features[start:start + batch_size].to(device), max_len)
+        ids = greedy_ids(decoder, features[start:start + batch_size].to(device), max_len, no_repeat_ngram)
         hypotheses += [vocab.decode(row).split() for row in ids.cpu().tolist()]
     references = [dataset.references(i) for i in range(dataset.num_images)]
     loss = loss_sum / max(words, 1)
     return {'loss': loss, 'perplexity': math.exp(min(loss, 50)), **bleu(references, hypotheses),
-            'mean_length': float(np.mean([len(h) for h in hypotheses]))}, hypotheses
+            'mean_length': float(np.mean([len(h) for h in hypotheses])),
+            'unique_share': len({' '.join(h) for h in hypotheses}) / max(1, len(hypotheses))}, hypotheses
 
 
 def _plot_history(history: pd.DataFrame, path: Path, run_name: str) -> Path:
@@ -156,7 +167,7 @@ def _relative(path) -> str:
 
 def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data: dict | None = None,
                      device=None) -> dict:
-    """Train the configured decoder on cached features; keep the best validation-BLEU-4 epoch.
+    """Train the configured decoder on cached features; keep the best validation epoch (loss by default).
 
     data/device are for tests (fake dataset, CPU); the CLI leaves them as None.
     """
@@ -187,10 +198,14 @@ def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data:
     criterion = nn.CrossEntropyLoss(ignore_index=PAD_ID, label_smoothing=float(t.get('label_smoothing', 0.0)))
     epochs, patience = int(t.get('epochs', 15)), t.get('patience')
     grad_clip = float(t.get('grad_clip', 0) or 0)
+    select_on = t.get('select_on', 'loss')
+    if select_on not in SELECT_ON:
+        raise ValueError(f"training.select_on must be one of {tuple(SELECT_ON)}, got {select_on!r}")
+    no_repeat = int(g.get('no_repeat_ngram', 0) or 0)
 
     run_name = run_name or f'caption_{name}_{m.get("feature_type", "pooled")}_{meta["architecture"]}'
     out = output_dir(cfg, 'caption', run_name)
-    rows, best = [], {'bleu4': -1.0, 'state': None, 'epoch': 0, 'hypotheses': None}
+    rows, best = [], {'score': -math.inf, 'state': None, 'epoch': 0, 'hypotheses': None}
     started = time.perf_counter()
     with tracker.run(run_name, tags={'task': 'caption', 'decoder': name, 'encoder': str(meta['architecture'])}):
         tracker.log_params({**flatten('training', t), **flatten('model', m),
@@ -204,21 +219,24 @@ def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data:
             tick = time.perf_counter()
             train_loss = _train_epoch(decoder, train_loader, device, optimizer, criterion, grad_clip)
             val, hypotheses = _validate(decoder, val_loader, val_ds, val_feats, vocab, device, criterion,
-                                        max_len, batch_size)
+                                        max_len, batch_size, no_repeat)
             row = {'epoch': epoch, 'train_loss': train_loss, 'val_loss': val['loss'],
                    'val_perplexity': val['perplexity'], **{f'val_bleu{n}': val[f'bleu{n}'] for n in range(1, 5)},
-                   'val_mean_length': val['mean_length'], 'seconds': time.perf_counter() - tick}
+                   'val_mean_length': val['mean_length'], 'val_unique_share': val['unique_share'],
+                   'seconds': time.perf_counter() - tick}
             rows.append(row)
             tracker.log_metrics({k: v for k, v in row.items() if k != 'epoch'}, step=epoch)
-            improved = row['val_bleu4'] > best['bleu4']
+            score = SELECT_ON[select_on](row)          # higher is better
+            improved = score > best['score']
             if improved:
-                best.update(bleu4=row['val_bleu4'], epoch=epoch, hypotheses=hypotheses,
+                best.update(score=score, epoch=epoch, hypotheses=hypotheses,
                             state=copy.deepcopy({k: v.detach().cpu() for k, v in decoder.state_dict().items()}))
             print(f'Epoch {epoch}/{epochs} train loss {train_loss:.3f} | val loss {val["loss"]:.3f} '
-                  f'| val BLEU-1 {val["bleu1"]:.3f} BLEU-4 {val["bleu4"]:.3f} | {row["seconds"]:.1f}s'
+                  f'| val BLEU-1 {val["bleu1"]:.3f} BLEU-4 {val["bleu4"]:.3f} | unique {val["unique_share"]:.0%} '
+                  f'| {row["seconds"]:.1f}s'
                   f'{" *best*" if improved else ""}', flush=True)
             if patience is not None and epoch - best['epoch'] >= int(patience):
-                print(f'Early stop: no BLEU-4 improvement for {patience} epochs', flush=True)
+                print(f'Early stop: no validation {select_on} improvement for {patience} epochs', flush=True)
                 break
 
         history = pd.DataFrame(rows)
@@ -235,20 +253,24 @@ def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data:
                     'vocab': vocab.words, 'max_len': max_len,
                     'encoder': {'architecture': meta['architecture'], 'checkpoint': meta['checkpoint'],
                                 'image_size': meta['image_size']},
-                    'generation': {'method': g.get('method', 'beam'), 'beam_size': int(g.get('beam_size', 3))},
-                    'epoch': best['epoch'], 'best_val_bleu4': best['bleu4'], 'split_sha256': meta['split_sha256'],
+                    'generation': {'method': g.get('method', 'beam'), 'beam_size': int(g.get('beam_size', 3)),
+                                   'no_repeat_ngram': no_repeat},
+                    'epoch': best['epoch'], 'selected_on': select_on,
+                    'best_val_loss': rows[best['epoch'] - 1]['val_loss'],
+                    'best_val_bleu4': rows[best['epoch'] - 1]['val_bleu4'], 'split_sha256': meta['split_sha256'],
                     'config': json.loads(json.dumps({'model': m, 'data': d, 'training': t}, default=str))},
                    save_path)
         best_row = rows[best['epoch'] - 1]
         summary = {'task': 'caption', 'decoder': name, 'feature_type': m.get('feature_type', 'pooled'),
                    'encoder': meta['architecture'], 'run_name': run_name, 'epochs_run': len(rows),
-                   'best_epoch': best['epoch'], **{k: best_row[k] for k in best_row if k.startswith('val_')},
+                   'selected_on': select_on, 'best_epoch': best['epoch'], **{k: best_row[k] for k in best_row if k.startswith('val_')},
                    'vocab_size': len(vocab), 'train_images': train_ds.num_images, 'val_images': val_ds.num_images,
                    'images_dropped': meta['images_dropped'] + val_meta['images_dropped'],
                    'duration_seconds': time.perf_counter() - started, 'split_sha256': meta['split_sha256'],
                    'checkpoint': _relative(save_path)}
         (out / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
-        tracker.log_metrics({'best_val_bleu4': best['bleu4'], 'duration_seconds': summary['duration_seconds']})
+        tracker.log_metrics({'best_val_loss': best_row['val_loss'], 'best_val_bleu4': best_row['val_bleu4'],
+                             'duration_seconds': summary['duration_seconds']})
         for path in (out / 'history.csv', curves, out / 'validation_examples.json'):
             tracker.log_artifact(path)
         tracker.log_params({'checkpoint_path': str(save_path)})

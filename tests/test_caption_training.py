@@ -209,7 +209,10 @@ def test_experiment_batch_caches_trains_compares_and_tests_once(tmp_path, tiny_c
     table = pd.read_csv(out / 'comparison.csv')
     assert len(table) == 9 and set(table['experiment']) == set(names)          # 3 models x 3 decodings
     assert set(table['decoding']) == {'greedy', 'beam3', 'beam5'}
-    assert table['bleu4'].is_monotonic_decreasing and (out / 'comparison.png').is_file()
+    assert table['val_loss'].is_monotonic_increasing and (out / 'comparison.png').is_file()
+    best_model = table[table['experiment'] == table['experiment'][0]]
+    assert table['val_loss'][0] == table['val_loss'].min()                   # model chosen on loss
+    assert table['bleu4'][0] == best_model['bleu4'].max()                    # its decoding on BLEU-4
     selection = json.loads((out / 'selection.json').read_text())
     assert selection['selected_experiment'] == table['experiment'][0] and selection['test']['images'] == 40
     assert result['test']['split'] == 'test'
@@ -227,3 +230,39 @@ def test_unknown_experiment_is_rejected():
 
     with pytest.raises(ValueError, match='Unknown experiment'):
         run_experiments(['transformer_effnet'], data={})
+
+
+# ---- checkpoint selection on validation loss ----
+
+@pytest.mark.parametrize('rule', ['loss', 'bleu4'])
+def test_checkpoint_follows_the_selection_rule(caption_setup, rule):
+    import pandas as pd
+
+    config, data, _ = caption_setup
+    cfg = config(f'training.select_on={rule}', 'training.epochs=4')
+    summary = train_captioning(cfg, run_name=f'sel_{rule}', data=data, device='cpu')
+    history = pd.read_csv(Path(cfg['project']['output_dir']) / 'caption' / f'sel_{rule}' / 'history.csv')
+    expected = (history['val_loss'].idxmin() if rule == 'loss' else history['val_bleu4'].idxmax()) + 1
+    assert summary['selected_on'] == rule and summary['best_epoch'] == expected
+    assert 'val_unique_share' in history and 0 < history['val_unique_share'].min() <= 1
+    payload = torch.load(Path(cfg['project']['checkpoint_dir']) / 'caption_lstm_best.pt', weights_only=True)
+    assert payload['selected_on'] == rule and payload['best_val_loss'] == history['val_loss'][expected - 1]
+    assert payload['generation']['no_repeat_ngram'] == 3
+
+
+def test_unknown_selection_rule_is_rejected(caption_setup):
+    config, data, _ = caption_setup
+    with pytest.raises(ValueError, match='select_on'):
+        train_captioning(config('training.select_on=rouge'), data=data, device='cpu')
+
+
+def test_checkpoint_chosen_by_another_rule_is_retrained(trained):
+    from src.captioning.experiments import _needs_training
+
+    _, _, ckpt, _ = trained
+    assert _needs_training(ckpt, 'loss') is None
+    payload = torch.load(ckpt, weights_only=True)
+    payload.pop('selected_on')                       # a checkpoint from before this change
+    torch.save(payload, ckpt.with_name('old.pt'))
+    assert 'chosen on validation bleu4' in _needs_training(ckpt.with_name('old.pt'), 'loss')
+    assert _needs_training(ckpt.with_name('missing.pt'), 'loss') == 'no checkpoint yet'

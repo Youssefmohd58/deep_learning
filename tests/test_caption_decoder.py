@@ -219,3 +219,46 @@ def test_attention_learns_a_tiny_batch():
         opt.step()
         losses.append(loss.item())
     assert losses[-1] < 0.2 * losses[0]
+
+
+# ---- no repeated phrases ----
+
+def _repeats(row, n):
+    words = [t for t in row if t not in (PAD_ID, END_ID)]
+    grams = [tuple(words[i:i + n]) for i in range(len(words) - n + 1)]
+    return len(grams) != len(set(grams))
+
+
+class LoopDecoder(TableDecoder):
+    """Wants to loop forever: a -> b -> a -> b ... (never <end> as the top word)."""
+
+    def __init__(self):
+        super().__init__()
+        p = torch.full((len(WORDS), len(WORDS)), 1e-3)
+        p[START_ID, A] = 0.9
+        p[A, B], p[A, C] = 0.8, 0.1
+        p[B, A], p[B, END_ID] = 0.8, 0.1
+        p[C, END_ID] = 0.9
+        p[END_ID, PAD_ID] = p[PAD_ID, PAD_ID] = 1.0
+        self.logp = (p / p.sum(1, keepdim=True)).log()
+
+
+def test_without_blocking_the_loop_repeats():
+    ids = greedy_ids(LoopDecoder(), torch.zeros(1, 1), max_len=8)[0].tolist()
+    assert ids == [A, B, A, B, A, B, A, B] and _repeats(ids, 2)
+
+
+@pytest.mark.parametrize('n', [2, 3])
+def test_no_repeat_ngram_blocks_the_loop(n):
+    for ids in (greedy_ids(LoopDecoder(), torch.zeros(1, 1), max_len=8, no_repeat_ngram=n),
+                beam_ids(LoopDecoder(), torch.zeros(1, 1), beam_size=3, max_len=8, no_repeat_ngram=n)):
+        assert not _repeats(ids[0].tolist(), n)
+    # n=2: after "a b a" the pair "a b" is used up, so the loop has to leave through c or <end>
+    assert greedy_ids(LoopDecoder(), torch.zeros(1, 1), max_len=8, no_repeat_ngram=2)[0].tolist()[:3] == [A, B, A]
+
+
+def test_no_repeat_ngram_on_a_random_lstm(lstm):
+    feats = torch.randn(6, 16)
+    for ids in (greedy_ids(lstm, feats, max_len=20, no_repeat_ngram=3),
+                beam_ids(lstm, feats, beam_size=3, max_len=20, no_repeat_ngram=3)):
+        assert not any(_repeats(row, 3) for row in ids.tolist())
