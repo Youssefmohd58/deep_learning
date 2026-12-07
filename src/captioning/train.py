@@ -42,7 +42,7 @@ from src.utils.tracking import NullTracker, flatten
 
 CHECKPOINT_FORMAT = 'cub200-caption-v1'
 HF_SPLIT = {'train': 'train', 'validation': 'train', 'test': 'test'}   # validation rows live in CUB train
-DECODER_ARGS = ('embed_dim', 'hidden_dim', 'num_layers', 'dropout')
+DECODER_ARGS = ('embed_dim', 'hidden_dim', 'num_layers', 'dropout', 'attention_dim')
 
 
 def load_caption_split(cfg: dict, split: str, data: dict | None = None) -> tuple[torch.Tensor, list[list[str]], dict]:
@@ -179,7 +179,7 @@ def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data:
     val_loader = torch.utils.data.DataLoader(val_ds, batch_size, shuffle=False, collate_fn=collate_captions)
 
     name = m.get('decoder', 'lstm')
-    decoder_args = {k: m[k] for k in DECODER_ARGS if k in m}
+    decoder_args = {k: m[k] for k in DECODER_ARGS if k in m and (k != 'attention_dim' or name == 'attention')}
     feature_dim = int(train_feats.shape[-1])
     decoder = build_decoder(name, len(vocab), feature_dim, **decoder_args).to(device)
     optimizer = torch.optim.AdamW(decoder.parameters(), lr=float(t.get('lr', 1e-3)),
