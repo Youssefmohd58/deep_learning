@@ -10,10 +10,12 @@ import numpy as np
 import pandas as pd
 import torch
 
-from src.colorization.data import ColorizationDataset, IMAGENET_MEAN, IMAGENET_STD, lab_to_rgb, to_rgb
+from src.colorization.data import ColorizationDataset, lab_to_rgb, to_rgb
 from src.data.hf import load_cub
 from src.data.loaders import make_loader
-from src.evaluation.generation_metrics import mae, psnr, ssim
+from src.evaluation.generation_metrics import psnr_from_sse, ssim
+from src.colorization.model import normalized_input_to_luminance
+from src.colorization.reporting import portable_path
 from src.utils.config import output_dir, project_path
 from src.utils.seed import get_device
 from src.utils.tracking import NullTracker
@@ -38,12 +40,6 @@ def _load_zhang_api():
     return eccv16, preprocess_img, postprocess_tens
 
 
-def _luminance(x: torch.Tensor) -> torch.Tensor:
-    mean = x.new_tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
-    std = x.new_tensor(IMAGENET_STD).view(1, 3, 1, 1)
-    return ((x * std + mean).mean(dim=1, keepdim=True) * 100).clamp(0, 100)
-
-
 def benchmark_zhang(cfg: dict, tracker=None, data: dict | None = None,
                     device=None, max_images: int | None = None) -> dict:
     """Run Zhang ECCV16 inference on the official test images and score RGB outputs.
@@ -66,7 +62,10 @@ def benchmark_zhang(cfg: dict, tracker=None, data: dict | None = None,
                          int(cfg['data'].get('num_workers', 0)), int(cfg.get('seed', 42)))
 
     rows, best, worst = [], [], []
-    metric_sums = {'psnr': 0.0, 'mae': 0.0, 'ssim': 0.0}
+    ssim_sum = 0.0
+    absolute_error_sum = 0.0
+    squared_error_sum = 0.0
+    value_count = 0
     offset = 0
     with tracker.run('benchmark_zhang_eccv16', tags={'task': 'colorization', 'benchmark': 'Zhang ECCV16'}):
         tracker.log_params({'benchmark.repository': REPOSITORY, 'benchmark.model': 'ECCV 2016 pretrained',
@@ -74,7 +73,7 @@ def benchmark_zhang(cfg: dict, tracker=None, data: dict | None = None,
         for x, target_ab in loader:
             x = x.to(device, non_blocking=True)
             target_ab = target_ab.to(device, non_blocking=True)
-            L = _luminance(x)
+            L = normalized_input_to_luminance(x)
             # Upstream expects RGB uint8, converts it to Lab, and resizes its L channel to 256px.
             gray_rgb = torch.stack([
                 lab_to_rgb(torch.cat((L[j], L.new_zeros(2, *L.shape[-2:])), dim=0))
@@ -102,9 +101,11 @@ def benchmark_zhang(cfg: dict, tracker=None, data: dict | None = None,
             ])
 
             batch = len(x)
-            metric_sums['psnr'] += psnr(pred_rgb, target_rgb) * batch
-            metric_sums['mae'] += mae(pred_rgb, target_rgb) * batch
-            metric_sums['ssim'] += ssim(pred_rgb, target_rgb) * batch
+            error = pred_rgb - target_rgb
+            absolute_error_sum += float(error.abs().sum())
+            squared_error_sum += float(error.square().sum())
+            value_count += error.numel()
+            ssim_sum += ssim(pred_rgb, target_rgb) * batch
             per_image_mae = (pred_rgb - target_rgb).abs().mean(dim=(1, 2, 3))
             per_image_mse = (pred_rgb - target_rgb).square().mean(dim=(1, 2, 3)).clamp_min(1e-10)
             per_image_psnr = -10 * torch.log10(per_image_mse)
@@ -130,15 +131,16 @@ def benchmark_zhang(cfg: dict, tracker=None, data: dict | None = None,
         summary = {'benchmark': 'Zhang ECCV16', 'repository': REPOSITORY,
                    'model': 'pretrained colorizers.eccv16', 'images_scored': len(frame),
                    'full_test_split': len(frame) == len(test_split), 'image_size': size,
-                   'psnr_rgb': metric_sums['psnr'] / len(frame),
-                   'mae_rgb': metric_sums['mae'] / len(frame),
-                   'ssim_rgb': metric_sums['ssim'] / len(frame)}
+                   'psnr_rgb': psnr_from_sse(squared_error_sum, value_count),
+                   'psnr_aggregation': 'dataset-wide pooled RGB MSE',
+                   'mae_rgb': absolute_error_sum / value_count,
+                   'ssim_rgb': ssim_sum / len(frame)}
         out = output_dir(cfg, 'colorization', 'benchmark', 'zhang_eccv16')
         frame.to_csv(out / 'metrics.csv', index=False)
         from src.colorization.evaluate import _save_examples
         figure = _save_examples([v[2] for v in best], [v[2] for v in sorted(worst, reverse=True)],
                                 out / 'best_worst_examples.png')
-        summary['examples_figure'] = str(figure)
+        summary['examples_figure'] = portable_path(figure)
         (out / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
         tracker.log_metrics({k: summary[k] for k in ('psnr_rgb', 'mae_rgb', 'ssim_rgb')})
         tracker.log_artifact(out / 'metrics.csv')

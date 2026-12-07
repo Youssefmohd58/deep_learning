@@ -59,14 +59,49 @@ def test_colorization_dataset_shapes(fake_hf):
     assert float(ab.abs().max()) <= 1.0
 
 
-def test_colorization_unet_shapes():
+@pytest.mark.parametrize('encoder', ['efficientnet_b0', 'resnet18', 'scratch_cnn'])
+def test_colorization_unet_shapes(encoder):
     from src.colorization.model import ColorizationUNet
 
-    model = run(ColorizationUNet, pretrained=False).eval()
+    model = run(ColorizationUNet, encoder=encoder, pretrained=False).eval()
     with torch.inference_mode():
-        ab = model(torch.randn(2, 3, 64, 64))
-    assert ab.shape == (2, 2, 64, 64)
+        ab = model(torch.randn(1, 3, 64, 64))
+    assert ab.shape == (1, 2, 64, 64)
     assert float(ab.abs().max()) <= 1.0
+
+
+def test_colorize_preserves_original_gray_detail_and_output_size():
+    import numpy as np
+    from PIL import Image
+    from src.colorization.model import colorize
+
+    class ZeroChroma(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.input_size = None
+
+        def forward(self, x):
+            self.input_size = tuple(x.shape[-2:])
+            return x.new_zeros((x.shape[0], 2, *x.shape[-2:]))
+
+    gray = (np.indices((60, 120)).sum(axis=0) % 2 * 255).astype(np.uint8)
+    image = Image.fromarray(gray).convert('RGB')
+    model = ZeroChroma()
+
+    result = colorize(model, image, image_size=64, device='cpu')
+
+    assert result.size == image.size
+    assert model.input_size == (64, 64)
+    output_gray = np.asarray(result.convert('L'), dtype=np.int16)
+    assert np.abs(output_gray - gray.astype(np.int16)).mean() < 2
+
+
+def test_colorization_artifact_paths_are_portable(tmp_path):
+    from src.colorization.reporting import portable_path
+    from src.utils.config import PROJECT_ROOT
+
+    assert portable_path(PROJECT_ROOT / 'outputs' / 'summary.json') == 'outputs/summary.json'
+    assert portable_path(tmp_path / 'weights.pt') == 'external/weights.pt'
 
 
 # ---- captioning text pipeline (Member 1) ----

@@ -7,6 +7,17 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
+from src.data.transforms import IMAGENET_MEAN, IMAGENET_STD
+
+
+def normalized_input_to_luminance(x: torch.Tensor) -> torch.Tensor:
+    """Recover Lab L in [0, 100] from ImageNet-normalized inputs [B, 3, H, W]."""
+    if x.ndim != 4 or x.shape[1] != 3:
+        raise ValueError(f'Expected input [B, 3, H, W], got {tuple(x.shape)}')
+    mean = x.new_tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
+    std = x.new_tensor(IMAGENET_STD).view(1, 3, 1, 1)
+    return ((x * std + mean).mean(dim=1, keepdim=True) * 100).clamp(0, 100)
+
 
 class ConvBlock(nn.Module):
     """Two-convolution U-Net block with a modest channel count for 8 GB GPUs."""
@@ -143,25 +154,41 @@ class ColorizationUNet(nn.Module):
 
 
 def colorize(model: nn.Module, image, image_size: int = 224, device='cpu'):
-    """Colourise any PIL image from its grayscale copy and return a PIL RGB image."""
+    """Colourise an image while preserving its aspect ratio and original luminance detail."""
     from PIL import Image
     from torchvision.transforms.functional import to_tensor
     from src.colorization.data import rgb_to_lab, to_model_input, to_rgb
 
     device = torch.device(device)
-    original_size = image.size
-    rgb = image.convert('RGB').convert('L').convert('RGB')
-    rgb = rgb.resize((image_size, image_size), Image.Resampling.BICUBIC)
-    tensor = to_tensor(rgb).to(device)
-    lab = rgb_to_lab(tensor)
-    model_input = to_model_input(lab[:1]).unsqueeze(0).to(device)
+    if image_size <= 0:
+        raise ValueError('image_size must be positive')
+
+    original_width, original_height = image.size
+    gray = image.convert('RGB').convert('L')
+    original_lab = rgb_to_lab(to_tensor(gray.convert('RGB')).to(device))
+
+    scale = image_size / max(original_width, original_height)
+    resized_width = max(1, round(original_width * scale))
+    resized_height = max(1, round(original_height * scale))
+    resized = gray.resize((resized_width, resized_height), Image.Resampling.BICUBIC)
+    canvas = Image.new('L', (image_size, image_size), color=128)
+    left = (image_size - resized_width) // 2
+    top = (image_size - resized_height) // 2
+    canvas.paste(resized, (left, top))
+
+    model_lab = rgb_to_lab(to_tensor(canvas.convert('RGB')).to(device))
+    model_input = to_model_input(model_lab[:1]).unsqueeze(0).to(device)
     model = model.to(device).eval()
     with torch.inference_mode():
         ab = model(model_input)[0]
-    output = to_rgb(lab[:1], ab).clamp(0, 1).cpu()
+    ab = ab[:, top:top + resized_height, left:left + resized_width]
+    ab = F.interpolate(
+        ab.unsqueeze(0), size=(original_height, original_width),
+        mode='bilinear', align_corners=False,
+    )[0]
+    output = to_rgb(original_lab[:1], ab).clamp(0, 1).cpu()
     array = (output.permute(1, 2, 0).numpy() * 255).round().astype('uint8')
-    result = Image.fromarray(array, 'RGB')
-    return result.resize(original_size, Image.Resampling.BICUBIC)
+    return Image.fromarray(array, 'RGB')
 
 
 def load_colorizer(path, device='cpu') -> tuple[nn.Module, int]:

@@ -11,8 +11,10 @@ import pandas as pd
 import torch
 from torch import nn
 
-from src.colorization.data import ColorizationDataset, IMAGENET_MEAN, IMAGENET_STD, to_rgb
-from src.colorization.model import ColorizationUNet
+from src.colorization.data import ColorizationDataset, to_rgb
+from src.colorization.model import ColorizationUNet, normalized_input_to_luminance
+from src.colorization.reporting import portable_path
+from src.evaluation.generation_metrics import psnr_from_sse
 from src.data.hf import load_cub
 from src.data.loaders import make_loader
 from src.data.split import load_split, stratified_subset
@@ -25,17 +27,14 @@ def _plain(value):
     return json.loads(json.dumps(value, default=str))
 
 
-def _luminance_from_normalized_input(x: torch.Tensor) -> torch.Tensor:
-    mean = x.new_tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
-    std = x.new_tensor(IMAGENET_STD).view(1, 3, 1, 1)
-    return ((x * std + mean).mean(dim=1, keepdim=True) * 100).clamp(0, 100)
-
-
 def _epoch(model, loader, device, optimizer=None, scaler=None, image_metrics=True):
     training = optimizer is not None
     model.train(training)
     total = 0
-    loss_sum = mae_sum = psnr_sum = 0.0
+    loss_sum = 0.0
+    absolute_error_sum = 0.0
+    squared_error_sum = 0.0
+    value_count = 0
     criterion = nn.L1Loss()
     with torch.enable_grad() if training else torch.inference_mode():
         for x, target_ab in loader:
@@ -59,15 +58,20 @@ def _epoch(model, loader, device, optimizer=None, scaler=None, image_metrics=Tru
             total += batch
             loss_sum += float(loss.detach()) * batch
             if image_metrics:
-                luminance = _luminance_from_normalized_input(x)
+                luminance = normalized_input_to_luminance(x)
                 pred_rgb = to_rgb(luminance, pred_ab.float()).clamp(0, 1)
                 target_rgb = to_rgb(luminance, target_ab.float()).clamp(0, 1)
-                mae_sum += float((pred_rgb - target_rgb).abs().mean(dim=(1, 2, 3)).sum())
-                mse = (pred_rgb - target_rgb).square().mean(dim=(1, 2, 3)).clamp_min(1e-10)
-                psnr_sum += float((-10 * torch.log10(mse)).sum())
+                error = pred_rgb - target_rgb
+                absolute_error_sum += float(error.abs().sum())
+                squared_error_sum += float(error.square().sum())
+                value_count += error.numel()
     if not total:
         raise ValueError('Colorization DataLoader is empty')
-    return {'l1_ab': loss_sum / total, 'mae_rgb': mae_sum / total, 'psnr_rgb': psnr_sum / total}
+    metrics = {'l1_ab': loss_sum / total}
+    if image_metrics:
+        metrics['mae_rgb'] = absolute_error_sum / value_count
+        metrics['psnr_rgb'] = psnr_from_sse(squared_error_sum, value_count)
+    return metrics
 
 
 def _plot_history(history: pd.DataFrame, path: Path, run_name: str) -> Path:
@@ -181,7 +185,9 @@ def train_colorization(cfg: dict, tracker=None, run_name: str | None = None) -> 
         duration = time.perf_counter() - started
         summary = {'task': 'colorization', 'encoder': model.encoder_name, 'run_name': run_name,
                    'image_size': size, 'best_epoch': best['epoch'], 'best_stage': best['stage'],
-                   'best_val_psnr_rgb': best['psnr_rgb'], 'duration_seconds': duration,
+                   'best_val_psnr_rgb': best['psnr_rgb'],
+                   'best_val_psnr_aggregation': 'dataset-wide pooled RGB MSE',
+                   'duration_seconds': duration,
                    'split_sha256': split_sha256}
         tracker.log_metrics({'best_val_psnr_rgb': best['psnr_rgb'], 'duration_seconds': duration})
         tracker.log_artifact(history_path)
@@ -194,7 +200,7 @@ def train_colorization(cfg: dict, tracker=None, run_name: str | None = None) -> 
                     'image_size': size, 'epoch': best['epoch'], 'stage': best['stage'],
                     'best_val_psnr_rgb': best['psnr_rgb'], 'split_sha256': split_sha256,
                     'config': _plain({'model': m, 'data': d, 'training': t})}, save_path)
-        summary['checkpoint'] = str(save_path)
+        summary['checkpoint'] = portable_path(save_path)
         (out / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
         tracker.log_params({'checkpoint_path': str(save_path)})
     return summary

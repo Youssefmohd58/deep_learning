@@ -5,8 +5,9 @@
   "images_scored": 5794,
   "full_test_split": true,
   "image_size": 224,
-  "psnr_rgb": 20.95591029154735,
+  "psnr_rgb": 20.84065705110667,
   "mae_rgb": 0.05848843239384106,
   "ssim_rgb": 0.9208730409011209,
-  "examples_figure": "D:\\ASU\\semester 7\\Deep Learning\\Milestone2\\outputs\\colorization\\benchmark\\zhang_eccv16\\best_worst_examples.png"
+  "examples_figure": "outputs/colorization/benchmark/zhang_eccv16/best_worst_examples.png",
+  "psnr_aggregation": "dataset-wide pooled RGB MSE"
 }
