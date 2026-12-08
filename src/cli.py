@@ -311,6 +311,18 @@ def cmd_demo(args):
         raise SystemExit(f'demo: {exc}') from None
 
 
+def cmd_attention_map(args):
+    from src.captioning.attention_maps import run_attention_maps
+
+    if args.cols < 1 or args.max_len < 1:
+        raise SystemExit('--cols and --max-len must be positive')
+    try:
+        return run_attention_maps(args.image, args.output_dir, checkpoint=args.checkpoint,
+                                  max_len=args.max_len, cols=args.cols)
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(f'attention-map: {exc}') from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--task', choices=TASKS, default='classification',
@@ -403,6 +415,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--method', choices=['beam', 'greedy'], default='beam', help='Caption decoding')
     p.add_argument('--beam-size', type=int, default=3)
     p.set_defaults(func=cmd_demo)
+
+    from src.captioning.attention_maps import DEFAULT_CHECKPOINT as ATTENTION_CKPT, DEFAULT_OUT_DIR as ATTENTION_OUT
+    p = sub.add_parser('attention-map', parents=[common],
+                       help='Captioning: where the attention decoder looks for each word (task 3.5)')
+    p.add_argument('--image', nargs='+', required=True, help='Photo(s) and/or folder(s) of photos')
+    p.add_argument('--checkpoint', default=ATTENTION_CKPT, help=f'Attention caption checkpoint '
+                                                                f'(default: {ATTENTION_CKPT})')
+    p.add_argument('--output-dir', default=ATTENTION_OUT, help=f'Default: {ATTENTION_OUT}')
+    p.add_argument('--max-len', type=int, default=30, help='Most words to generate')
+    p.add_argument('--cols', type=int, default=5, help='Panels per row in the figure')
+    p.set_defaults(func=cmd_attention_map)
     return parser
 
 
