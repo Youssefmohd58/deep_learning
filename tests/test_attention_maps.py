@@ -87,6 +87,48 @@ def test_empty_caption_still_plots(classifier, photo, tmp_path):
     assert plot_attention(trace, tmp_path / 'empty.png').is_file()
 
 
+def test_absolute_scale_shows_real_strength():
+    from src.captioning.attention_maps import upsample
+
+    even = torch.full((7, 7), 1 / 49)
+    assert upsample(even, (14, 14), 'absolute', vmax=0.3).max() == 0.0          # even split: nothing tinted
+    nearly_even = even.clone()
+    nearly_even[3, 3] += 0.015
+    nearly_even /= nearly_even.sum()
+    assert upsample(nearly_even, (14, 14), 'relative').max() == pytest.approx(1.0)   # looks sharp
+    assert upsample(nearly_even, (14, 14), 'absolute', vmax=0.3).max() < 0.1      # but is weak
+    focused = torch.zeros(7, 7)
+    focused[3, 3] = 1.0
+    assert upsample(focused, (7, 7), 'absolute', vmax=1.0)[3, 3] == pytest.approx(1.0)
+    with pytest.raises(ValueError, match='scale'):
+        upsample(even, (7, 7), 'log')
+    with pytest.raises(ValueError, match='vmax'):
+        upsample(even, (7, 7), 'absolute', vmax=0.01)
+
+
+def test_redraw_from_json_without_the_model(classifier, photo, tmp_path):
+    from src.captioning.attention_maps import redraw_attention_maps, trace_from_record
+
+    ckpt = _caption_checkpoint(tmp_path, classifier, 'attention', 'grid')
+    captioner = load_captioner(ckpt, 'cpu')
+    trace = trace_attention(captioner, Image.open(photo), max_len=6)
+    record = run_attention_maps([photo], tmp_path / 'maps', captioner=captioner, max_len=6)[0]
+    assert record['image_size'] == SIZE
+
+    rebuilt = trace_from_record(record, Image.open(photo))
+    assert rebuilt.words == trace.words and rebuilt.gates == pytest.approx(trace.gates, abs=1e-4)
+    assert torch.allclose(rebuilt.maps, trace.maps, atol=1e-4) and rebuilt.view.shape == trace.view.shape
+
+    figures = redraw_attention_maps(tmp_path / 'maps', scale='absolute', vmax=0.5)
+    assert [f.name for f in figures] == ['bird_absolute.png'] and figures[0].read_bytes().startswith(b'\x89PNG')
+    cli = main(['attention-map', '--redraw', str(tmp_path / 'maps'), '--output-dir', str(tmp_path / 'again')])
+    assert [f.name for f in cli] == ['bird_absolute.png']                         # absolute by default
+    with pytest.raises(SystemExit, match='No attention-map JSON'):
+        main(['attention-map', '--redraw', str(tmp_path / 'again')])
+    with pytest.raises(SystemExit):
+        main(['attention-map'])                                                  # --image or --redraw needed
+
+
 def test_needs_an_attention_checkpoint(classifier, photo, tmp_path):
     captioner = load_captioner(_caption_checkpoint(tmp_path, classifier, 'lstm', 'pooled'), 'cpu')
     with pytest.raises(ValueError, match='decoder "attention"'):

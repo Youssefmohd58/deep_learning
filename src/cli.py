@@ -312,13 +312,16 @@ def cmd_demo(args):
 
 
 def cmd_attention_map(args):
-    from src.captioning.attention_maps import run_attention_maps
+    from src.captioning.attention_maps import DEFAULT_OUT_DIR, redraw_attention_maps, run_attention_maps
 
     if args.cols < 1 or args.max_len < 1:
         raise SystemExit('--cols and --max-len must be positive')
+    scale = args.scale or ('absolute' if args.redraw else 'relative')
     try:
-        return run_attention_maps(args.image, args.output_dir, checkpoint=args.checkpoint,
-                                  max_len=args.max_len, cols=args.cols)
+        if args.redraw:
+            return redraw_attention_maps(args.redraw, args.output_dir, scale=scale, vmax=args.vmax, cols=args.cols)
+        return run_attention_maps(args.image, args.output_dir or DEFAULT_OUT_DIR, checkpoint=args.checkpoint,
+                                  max_len=args.max_len, cols=args.cols, scale=scale, vmax=args.vmax)
     except (FileNotFoundError, ValueError) as exc:
         raise SystemExit(f'attention-map: {exc}') from None
 
@@ -419,12 +422,20 @@ def build_parser() -> argparse.ArgumentParser:
     from src.captioning.attention_maps import DEFAULT_CHECKPOINT as ATTENTION_CKPT, DEFAULT_OUT_DIR as ATTENTION_OUT
     p = sub.add_parser('attention-map', parents=[common],
                        help='Captioning: where the attention decoder looks for each word (task 3.5)')
-    p.add_argument('--image', nargs='+', required=True, help='Photo(s) and/or folder(s) of photos')
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--image', nargs='+', help='Photo(s) and/or folder(s) of photos')
+    source.add_argument('--redraw', metavar='FOLDER', help='Draw the figures again from the JSON files of an '
+                                                           'earlier run (no model needed)')
     p.add_argument('--checkpoint', default=ATTENTION_CKPT, help=f'Attention caption checkpoint '
                                                                 f'(default: {ATTENTION_CKPT})')
-    p.add_argument('--output-dir', default=ATTENTION_OUT, help=f'Default: {ATTENTION_OUT}')
+    p.add_argument('--output-dir', help=f'Default: {ATTENTION_OUT} (--redraw: the same folder)')
     p.add_argument('--max-len', type=int, default=30, help='Most words to generate')
     p.add_argument('--cols', type=int, default=5, help='Panels per row in the figure')
+    p.add_argument('--scale', choices=['relative', 'absolute'], default=None,
+                   help='Colour scale: each map stretched to its own range (relative, default for --image) or '
+                        'one scale for all panels from the even split to --vmax (absolute, default for --redraw)')
+    p.add_argument('--vmax', type=float, help='Weight drawn in full red with --scale absolute '
+                                              '(default: the strongest weight; use one value to compare runs)')
     p.set_defaults(func=cmd_attention_map)
     return parser
 
