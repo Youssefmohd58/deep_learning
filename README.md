@@ -1,12 +1,19 @@
-# From Pixels to Language: Milestone 1 (CUB-200-2011 bird classification)
+# From Pixels to Language: CUB-200-2011 classification, colourisation and captioning
 
-CSE485/CSE488 Deep Learning final project, Milestone 1: **EDA (Task 1.1)** and **image classification and
-encoder training (Task 1.2)** on CUB-200-2011 (200 bird species, 5,994 training / 5,794 test images).
+CSE485/CSE488 Deep Learning final project on CUB-200-2011 (200 bird species, 5,994 training / 5,794 test
+images, 10 descriptions per image).
 
-We train a CNN encoder **from scratch** as a baseline, apply **transfer learning** with ImageNet-pretrained
-ResNet-18 and EfficientNet-B0, tune hyperparameters with **grid and random search**, track every run with
-**MLflow**, explain predictions with **Grad-CAM**, compare scratch vs pretrained, and **benchmark** against
-published results. All models use **224×224** inputs. Everything runs through one CLI.
+- **Milestone 1:** EDA (Task 1.1) and image classification and encoder training (Task 1.2). We train a CNN
+  encoder **from scratch** as a baseline, apply **transfer learning** with ImageNet-pretrained ResNet-18 and
+  EfficientNet-B0, tune hyperparameters with **grid and random search**, track every run with **MLflow**,
+  explain predictions with **Grad-CAM**, compare scratch vs pretrained, and **benchmark** against published
+  results.
+- **Milestone 2:** **image colourisation** (Task 2.1) with a U-Net built on our trained encoder, and
+  **image captioning** (Task 2.2) with the encoder frozen and LSTM, GRU and attention decoders. Both are
+  benchmarked against open-source models (Zhang et al. ECCV16, BLIP), and an **end-to-end demo** gives the
+  species, a colourised copy and a caption for any photo.
+
+All models use **224×224** inputs. Everything runs through one CLI.
 
 ---
 
@@ -37,6 +44,17 @@ Checkpoints are **not** in git (spec: Google Drive link). Download them from the
 | `checkpoints/resnet18_best.pt` | ResNet-18, transfer learning | 224px |
 | `checkpoints/scratch_cnn_best.pt` | Scratch CNN (baseline) | 224px |
 | `checkpoints/scratch_cnn_legacy128.pth` | Scratch CNN, original Member 2 run (legacy, for reference) | 128px |
+| `checkpoints/colorization_best.pt` | Colourisation U-Net, EfficientNet-B0 encoder, frozen then fine-tuned (**final colouriser**) | 224px |
+| `checkpoints/colorization_efficientnet_b0_frozen_best.pt` | Colourisation U-Net, encoder kept frozen (experiment) | 224px |
+| `checkpoints/colorization_scratch_cnn_best.pt` | Colourisation U-Net, scratch CNN encoder (experiment) | 224px |
+| `checkpoints/caption_lstm_best.pt` | Caption decoder: LSTM on EfficientNet-B0 features (**final captioner**) | 224px |
+| `checkpoints/caption_gru_best.pt` | Caption decoder: GRU (experiment) | 224px |
+| `checkpoints/caption_attention_best.pt` | Caption decoder: LSTM with attention over the 7×7 grid (experiment, used in the demo) | 224px |
+| `checkpoints/caption_attention_reg_best.pt` | Attention decoder + attention regulariser (experiment) | 224px |
+| `checkpoints/caption_lstm_scratch_best.pt` | Caption decoder: LSTM on scratch CNN features (experiment) | 224px |
+
+Caption decoders need their encoder checkpoint too (`efficientnet_b0_best.pt`, or `scratch_cnn_best.pt` for
+the scratch experiment): the caption checkpoint stores which one it was trained on.
 
 To browse every logged run, copy the team's `mlflow.db` from the Drive folder to `outputs/mlflow.db` and run
 `mlflow ui` (see Commands).
@@ -51,6 +69,8 @@ file, so `predict`, `gradcam` and `evaluate` work with all of them.
 Every command: `python -m src.cli <command> [--task classification] [--config FILE] [--set key=value ...]`.
 `--set` overrides any config value, e.g. `--set training.epochs=5 --set data.num_workers=2`.
 Run `python -m src.cli <command> --help` for all options.
+
+### Milestone 1: classification
 
 | Step | Command | Output |
 |---|---|---|
@@ -79,9 +99,70 @@ Quick CPU smoke test of training (a few minutes): `python -m src.cli train --con
 --set training.head_epochs=1 --set training.finetune_epochs=0 --set data.max_train_images=400
 --set data.max_val_images=200 --set training.checkpoint_name=smoke.pt --no-mlflow`
 
+### Milestone 2: colourisation (Task 2.1)
+
+Needs `checkpoints/efficientnet_b0_best.pt` (the encoder). Config: `configs/colorization.yaml`
+(5 epochs with the encoder frozen, then 5 fine-tuning it; the checkpoint is chosen on validation PSNR).
+
+| Step | Command | Output |
+|---|---|---|
+| **Train** (final model) | `python -m src.cli train --task colorization` | `checkpoints/colorization_best.pt`, `outputs/colorization/<run>/` |
+| **Evaluate** on the test set | `python -m src.cli evaluate --task colorization --checkpoint checkpoints/colorization_best.pt` | `outputs/colorization/evaluation/colorization_best/` |
+| **Colourise** one image | `python -m src.cli predict --task colorization --checkpoint checkpoints/colorization_best.pt --image bird.jpg` | `--output` PNG |
+| **Benchmark** Zhang ECCV16 | `python -m src.colorization.benchmark` (add `--max-images 16` for a quick run) | `outputs/colorization/benchmark/zhang_eccv16/` |
+
+The two encoder experiments were trained with overrides of the same config:
+
+```powershell
+python -m src.cli train --task colorization --run-name colorize_efficientnet_b0_frozen_only_224px --set training.frozen_epochs=10 --set training.finetune_epochs=0 --set training.checkpoint_name=colorization_efficientnet_b0_frozen_best.pt
+python -m src.cli train --task colorization --set model.encoder=scratch_cnn --set model.encoder_checkpoint=checkpoints/scratch_cnn_best.pt --set training.checkpoint_name=colorization_scratch_cnn_best.pt
+```
+
+The Zhang benchmark needs the upstream repository in `third_party/colorization` and the optional
+`scikit-image` and `ipython` packages.
+
+### Milestone 2: captioning (Task 2.2)
+
+The encoder is frozen, so its features are computed once and cached (`outputs/features/<encoder>/`, not in
+git); the decoders train on the cache in minutes. Configs: `configs/caption.yaml` (LSTM, final model),
+`caption_gru.yaml`, `caption_attention.yaml`, `caption_attention_reg.yaml`, `caption_scratch.yaml`.
+
+| Step | Command | Output |
+|---|---|---|
+| Vocabulary (already in git) | `python -m src.captioning.vocab --config configs/caption.yaml` | `configs/caption_vocab.json` |
+| **Cache** encoder features | `python -m src.cli cache-features --task caption` | `outputs/features/efficientnet_b0/` |
+| **Train** one decoder | `python -m src.cli train --task caption` (or `--config configs/caption_attention.yaml`, ...) | `checkpoints/caption_lstm_best.pt`, `outputs/caption/<run>/` |
+| **All experiments** in one batch | `python -m src.captioning.experiments` | `outputs/caption/experiments/` (`comparison.csv`, `selection.json`) |
+| **Evaluate** on the test set | `python -m src.cli evaluate --task caption --checkpoint checkpoints/caption_lstm_best.pt` | `outputs/caption/evaluation/caption_lstm_best_beam3/` |
+| Greedy instead of beam | add `--set generation.method=greedy` | `..._greedy/` |
+| **Caption** one image | `python -m src.cli predict --task caption --checkpoint checkpoints/caption_lstm_best.pt --image bird.jpg` | console / `--output` JSON |
+| **Benchmark** BLIP (zero-shot) | `python -m src.captioning.benchmark` (add `--max-images 50` for a quick run) | `outputs/caption/benchmark/blip-image-captioning-base/` |
+| **Attention maps** | `python -m src.cli attention-map --image outputs/demo/test_photos` | `outputs/caption/attention_maps/` |
+| Redraw them on one scale | `python -m src.cli attention-map --redraw outputs/caption/attention_maps --vmax 0.3` | `<photo>_absolute.png` |
+
+`experiments` caches any missing features, trains every decoder that has no checkpoint yet (`--force` to
+retrain, `--only <name>` for some), scores each on the **validation** split with greedy, beam 3 and beam 5,
+picks the model with the lowest validation loss and then its decoding with the best validation BLEU-4, and
+evaluates only that pair on the test set. The BLIP benchmark needs the optional `transformers` package.
+
+### End-to-end demo
+
+One figure per photo: top-5 species (Milestone 1 classifier), the grayscale copy colourised, and a caption.
+
+```powershell
+python -m src.cli demo --image bird.jpg
+python -m src.cli demo --image outputs/demo/test_photos --captioner checkpoints/caption_attention_best.pt --method greedy --output-dir outputs/demo/attention_greedy
+```
+
+The second command made the committed demo in `outputs/demo/attention_greedy/` (greedy captions from the
+attention decoder vary more than beam search from the LSTM). `--classifier ""`, `--colorizer ""` or
+`--captioner ""` leaves a model out.
+
 ---
 
 ## 3. Results
+
+### Milestone 1: classification
 
 Official CUB-200-2011 test set, 5,794 images, all models at 224×224, trained on an NVIDIA RTX 5060
 (`evaluate` / `compare` / `benchmark`). Checkpoints were chosen on validation accuracy only.
@@ -114,9 +195,72 @@ Official CUB-200-2011 test set, 5,794 images, all models at 224×224, trained on
 
 The full write-up (EDA, experiments, tuning, MLflow screenshots, Grad-CAM analysis) is in the Milestone 1 report.
 
+### Milestone 2: colourisation
+
+Test set, 5,794 images at 224px. PSNR is computed from the mean squared error pooled over the whole split
+(`docs/milestone2_data_and_metrics.md`); higher PSNR and SSIM and lower MAE are better.
+
+| Model | PSNR (dB) | MAE | SSIM |
+|---|---|---|---|
+| **Our U-Net, EfficientNet-B0 encoder, frozen then fine-tuned** (final) | **22.13** | **0.0465** | **0.935** |
+| Zhang et al. ECCV16, pretrained, not retrained on CUB | 20.84 | 0.0585 | 0.921 |
+
+- Image by image, our U-Net beats Zhang on 70.8% of the test photos (median +1.95 dB).
+- **Encoder experiments** (validation PSNR, same pooled metric): fine-tuned EfficientNet-B0 **22.22**,
+  EfficientNet-B0 kept frozen 22.13, scratch CNN 21.67. The pretrained encoder helps by about 0.5 dB;
+  fine-tuning it adds about 0.1 dB. (The training log of the final model shows 24.50, a per-image mean from
+  before PSNR was pooled; it is not comparable with these numbers.)
+- **Weakness:** colours are often washed out (e.g. a woodpecker's red crest stays grey). An L1 loss on the
+  colour channels rewards a safe, greyish average when the colour is uncertain.
+
+Figures: `outputs/colorization/evaluation/colorization_best/best_worst_examples.png`, learning curves in
+`outputs/colorization/<run>/`.
+
+### Milestone 2: captioning
+
+Final model: LSTM decoder on frozen EfficientNet-B0 features, beam search (3 beams), chosen on the
+validation split only. Test set, 5,794 images, scored against all reference captions of each image.
+
+| BLEU-1 | BLEU-2 | BLEU-3 | BLEU-4 | ROUGE-L |
+|---|---|---|---|---|
+| 0.921 | 0.836 | 0.751 | **0.671** | **0.750** |
+
+**Experiments** (validation split; `outputs/caption/experiments/comparison.csv`):
+
+| Decoder (features) | Val loss | BLEU-4 greedy | BLEU-4 beam 3 | BLEU-4 beam 5 | Distinct captions, greedy |
+|---|---|---|---|---|---|
+| **LSTM (EfficientNet-B0)** (final) | **1.802** | 0.487 | **0.674** | 0.672 | 26% |
+| LSTM (scratch CNN) | 1.815 | 0.465 | 0.655 | 0.653 | 19% |
+| Attention + regulariser | 1.826 | 0.521 | 0.650 | 0.657 | 34% |
+| Attention (7×7 grid) | 1.828 | 0.514 | 0.654 | 0.664 | 40% |
+| GRU | 1.833 | 0.497 | 0.612 | 0.635 | 33% |
+
+- **Model selection on validation loss, not BLEU-4:** CUB captions follow one template and each image has
+  about ten references, so a generic caption already scores well on BLEU-4. Selecting on BLEU-4 picked an
+  epoch-1 model that gave the same few captions to every bird.
+- **Beam search** adds about 0.18 BLEU-4 over greedy decoding but makes captions much less varied.
+- **Benchmark, BLIP base zero-shot** (`outputs/caption/benchmark/`): BLEU-4 0.075, ROUGE-L 0.330, 8.1 words
+  per caption, 24.9% distinct captions. BLIP was never trained on CUB, so it writes short, general captions
+  ("a small bird perched on a branch of a tree") instead of CUB's template. The gap is mostly style; BLIP's
+  captions are about 12 times more varied than ours.
+- **Attention study:** the attention maps (`outputs/caption/attention_maps/`) show the decoder looking at one
+  fixed spot for every word (on one photo, empty background). The "doubly stochastic" regulariser of Show,
+  Attend and Tell spread the attention almost evenly instead (strongest weight 0.036 vs 0.137; an even split
+  is 0.020) and did not change the validation loss. Compare the `*_absolute.png` figures of the two folders.
+
+Figures: `outputs/caption/evaluation/caption_lstm_best_beam3/` (best and worst examples, caption lengths),
+`outputs/caption/experiments/comparison.png`, learning curves in `outputs/caption/<run>/`.
+
+### End-to-end demo
+
+`outputs/demo/attention_greedy/`: 8 test photos; the classifier's top-1 species is right for 7 (the miss is a
+Western Meadowlark predicted as Le Conte's Sparrow at 25%).
+
 ---
 
-## 4. Milestone 1 requirements → where they are
+## 4. Requirements → where they are
+
+### Milestone 1
 
 | Requirement (project PDF) | Where |
 |---|---|
@@ -140,20 +284,43 @@ The full write-up (EDA, experiments, tuning, MLflow screenshots, Grad-CAM analys
 | CLI for training and inference | `src/cli.py` |
 | Notebooks only for experiments | `notebooks/` (the final code never depends on them) |
 
+### Milestone 2
+
+| Requirement (project PDF) | Where |
+|---|---|
+| Grayscale/colour pairs (Lab: L input, ab target) | `src/colorization/data.py` (`ColorizationDataset`, `to_rgb`) |
+| Colourisation model with our trained encoder as backbone | `src/colorization/model.py` (U-Net on the Milestone 1 EfficientNet-B0 or scratch CNN) |
+| Colourisation training, validation-only selection | `src/colorization/train.py` (frozen stage, then fine-tune; best validation PSNR) |
+| Frozen encoder, features mapped into a decoder | `src/captioning/features.py` (cache), `src/captioning/decoder.py` (LSTM, GRU, attention) |
+| Autoregressive caption generation | `src/captioning/generate.py` (greedy and beam search, n-gram repeat blocking) |
+| Caption vocabulary and data | `src/captioning/vocab.py`, `src/captioning/dataset.py`, `configs/caption_vocab.json` |
+| Experiments (decoders, encoders, decoding, attention) | `src/captioning/experiments.py` → `outputs/caption/experiments/` |
+| More than one metric per model | `src/evaluation/generation_metrics.py`: PSNR, MAE, SSIM; BLEU-1..4, ROUGE-L ([definitions](docs/milestone2_data_and_metrics.md)) |
+| Colourised images next to grayscale and ground truth | `outputs/colorization/evaluation/colorization_best/`, demo figures |
+| Generated captions next to references | `outputs/caption/evaluation/caption_lstm_best_beam3/` (`best_examples.png`, `worst_examples.png`, `test_captions.csv`) |
+| Explainability for captioning | `src/captioning/attention_maps.py` → `outputs/caption/attention_maps*/` |
+| Benchmark against open-source models | `src/colorization/benchmark.py` (Zhang ECCV16), `src/captioning/benchmark.py` (BLIP) |
+| Experiment tracking | MLflow, same as Milestone 1 (`outputs/mlflow.db` on the Drive) |
+| Inference interface and end-to-end system | `src/cli.py` (`predict`, `demo`), `src/demo.py` |
+
 ---
 
 ## 5. Project structure
 
 ```
-configs/        data.yaml (shared settings) + one YAML per model and per tuning search + benchmark.yaml
-data/splits/    the fixed team train/validation manifest
+configs/        data.yaml (shared settings) + one YAML per model, tuning search and Milestone 2 experiment
+data/splits/    the fixed team train/validation manifest (used by every task)
 src/
-  cli.py        single entry point
+  cli.py        single entry point (classification, colorization, caption; demo; attention-map)
+  demo.py       end-to-end demo: species + colourised copy + caption
   data/         hf loading, split, dataset, transforms, loaders, audit, captions, eda
   models/       bird_cnn (scratch), transfer (ResNet-18 / EfficientNet-B0), registry (build/load any model)
   training/     engine (one loop), strategies (scratch / transfer), trainer, tuning
-  evaluation/   classification metrics, evaluate + compare, benchmark
-  visualization/ plots, EDA figures, augmentation previews, Grad-CAM
+  colorization/ data (Lab pairs), model (U-Net), train, evaluate, benchmark (Zhang), reporting
+  captioning/   vocab, dataset, features (cache), decoder, generate, train, evaluate, inference,
+                experiments, benchmark (BLIP), attention_maps
+  evaluation/   classification metrics, evaluate + compare, benchmark, generation_metrics (PSNR, BLEU, ...)
+  visualization/ plots, EDA figures, augmentation previews, Grad-CAM, colourisation/caption figures
   utils/        config (YAML inheritance + overrides), seeding, MLflow tracking
 tests/          pytest suite (offline, uses a tiny fake dataset)
 notebooks/      experiment records + Colab training notebook
@@ -181,26 +348,32 @@ new encoder can be swapped in without changing the training loop (spec 5.2).
 - **Published benchmark numbers** in `configs/benchmark.yaml` were collected from the papers' arXiv versions
   and must be double-checked by the team; they use 448px inputs and larger backbones (see
   `outputs/benchmark/benchmark_notes.md`).
+- **Washed-out colourisation:** the L1 loss favours greyish colours when unsure, so PSNR is decent but colours
+  are dull. A perceptual or adversarial loss, or Zhang-style colour classes, would be the next step.
+- **Template captions:** beam search gives only 117 distinct captions for 5,794 test images (the most common
+  for 1,438 of them). BLEU and ROUGE reward this, which is why selection uses validation loss. Diverse
+  decoding and the CIDEr metric would be the next steps.
+- **Attention is not grounded:** with a 7×7 grid and ~15-word template captions the attention either stays on
+  one spot or, with the regulariser, spreads evenly; it never isolates body parts. A finer grid (14×14 from
+  an earlier layer) or fine-tuning the encoder would be needed.
+- **Benchmarks are zero-shot:** Zhang ECCV16 and BLIP were run as released, not retrained on CUB.
 
 ## 7. Team
 
-- **Member 1, Youssef Mohamed Abboud (23P0062)** - Dataset & EDA (Task 1.1): data loading, EDA, caption cleaning, split, preprocessing, DataLoaders.
-- **Member 2, Mohamed Ahmed Eissa (23P0143)** - CNN from scratch (Task 1.2): encoder architecture, training/validation loops, tracking, tuning, curves.
-- **Member 3, Youssef Mohamed ElSayed (23P0215)** - Transfer learning & evaluation (Task 1.2): ResNet-18/EfficientNet-B0, metrics, Grad-CAM, comparison, benchmark.
+| Member | Milestone 1 | Milestone 2 |
+|---|---|---|
+| **Member 1, Youssef Mohamed Abboud (23P0062)** | Dataset & EDA (Task 1.1): data loading, EDA, caption cleaning, split, preprocessing, DataLoaders | Colourisation and caption data, vocabulary, generation metrics (PSNR, MAE, SSIM, BLEU, ROUGE-L), README, report assembly |
+| **Member 2, Mohamed Ahmed Eissa (23P0143)** | CNN from scratch (Task 1.2): encoder architecture, training/validation loops, tracking, tuning, curves | Colourisation (Task 2.1): U-Net, training, evaluation, Zhang benchmark; ran all GPU training and evaluation |
+| **Member 3, Youssef Mohamed ElSayed (23P0215)** | Transfer learning & evaluation (Task 1.2): ResNet-18/EfficientNet-B0, metrics, Grad-CAM, comparison, benchmark | Captioning (Task 2.2): feature cache, decoders, generation, training, evaluation, experiments, BLIP benchmark, attention maps, CLI, end-to-end demo |
 
-Milestone 2 (colourisation and captioning) is in progress: see [CONTRIBUTING.md](CONTRIBUTING.md)
-for how we branch, test and merge, and who owns each file in `src/colorization/` and `src/captioning/`.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how we branch, test and merge, and who owns each file in
+`src/colorization/` and `src/captioning/`.
 
-## 8. Milestone 2 data and evaluation
+## 8. Milestone 2 data and metric details
 
-Build the caption vocabulary from the training rows of the fixed Milestone 1 manifest.
-
-```powershell
-python -m src.captioning.vocab --config configs/caption.yaml
-```
-
-This saves `configs/caption_vocab.json` and prints the vocabulary size and unknown-word share.
-The checked-in vocabulary has 1,133 entries, including the four reserved tokens. In 47,436
+The caption vocabulary is built from the training rows of the fixed Milestone 1 manifest
+(`python -m src.captioning.vocab --config configs/caption.yaml`, which saves `configs/caption_vocab.json`
+and prints the vocabulary size and unknown-word share). The checked-in vocabulary has 1,133 entries, including the four reserved tokens. In 47,436
 cleaned captions from 4,795 training images, 3,708 of 721,315 retained word tokens map to
 `<unk>` (0.514%). Validation and test captions are excluded from the count used to build it.
 
@@ -216,17 +389,4 @@ cleaned captions from 4,795 training images, 3,708 of 721,315 retained word toke
   `src.visualization.generation` saves colorization grids, caption cards, and caption-length
   comparisons. See [data and metric definitions](docs/milestone2_data_and_metrics.md).
 
-The Milestone 2 CLI supports training, evaluation, and prediction for colorization and
-captioning. For colorization, use `configs/colorization.yaml` and the trained checkpoint:
-
-```powershell
-python -m src.cli train --task colorization
-python -m src.cli evaluate --task colorization --checkpoint checkpoints/colorization_best.pt
-python -m src.cli predict --task colorization --checkpoint checkpoints/colorization_best.pt --image bird.jpg
-```
-
-The optional Zhang ECCV16 baseline requires the upstream repository at
-`third_party/colorization` and the optional `scikit-image` and `ipython` packages. Run it with
-`python -m src.colorization.benchmark`; pass `--max-images 16` for a small pipeline run.
-The team Drive link under [Trained models](#trained-models) lists the current classification
-checkpoints.
+All Milestone 2 commands are in [Commands](#2-commands) and all checkpoints in [Trained models](#trained-models).
