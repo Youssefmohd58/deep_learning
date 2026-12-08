@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_3938.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_3938.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Tree Swallow",
+      "probability": 0.9472617506980896
+    },
+    {
+      "rank": 2,
+      "species": "Bank Swallow",
+      "probability": 0.022181861102581024
+    },
+    {
+      "rank": 3,
+      "species": "Gray Kingbird",
+      "probability": 0.004660151433199644
+    },
+    {
+      "rank": 4,
+      "species": "Loggerhead Shrike",
+      "probability": 0.002313365461304784
+    },
+    {
+      "rank": 5,
+      "species": "Boat tailed Grackle",
+      "probability": 0.0014839847572147846
+    }
+  ],
+  "caption": "this bird has a white belly and breast with a blue crown and short pointy bill",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 0.02575299999989511,
+    "colorizer": 0.04314709999925981,
+    "captioner": 0.04569830000036745
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_3938_colorized.png"
+}
