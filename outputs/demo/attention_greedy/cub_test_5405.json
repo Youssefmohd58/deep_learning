@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_5405.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_5405.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Pileated Woodpecker",
+      "probability": 0.7324947714805603
+    },
+    {
+      "rank": 2,
+      "species": "Red headed Woodpecker",
+      "probability": 0.10915586352348328
+    },
+    {
+      "rank": 3,
+      "species": "Downy Woodpecker",
+      "probability": 0.031131990253925323
+    },
+    {
+      "rank": 4,
+      "species": "Red winged Blackbird",
+      "probability": 0.017070960253477097
+    },
+    {
+      "rank": 5,
+      "species": "Frigatebird",
+      "probability": 0.011344732716679573
+    }
+  ],
+  "caption": "this bird has a red crown black and white primaries and a black belly",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 0.02722110000104294,
+    "colorizer": 0.051378699999986566,
+    "captioner": 0.05201349999879312
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_5405_colorized.png"
+}

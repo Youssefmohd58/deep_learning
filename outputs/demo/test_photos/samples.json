@@ -1,0 +1,50 @@
+[
+  {
+    "test_index": 299,
+    "label": 12,
+    "file_name": "Bobolink_0007_9246.jpg",
+    "image": "cub_test_0299.png"
+  },
+  {
+    "test_index": 1001,
+    "label": 37,
+    "file_name": "Great_Crested_Flycatcher_0007_29280.jpg",
+    "image": "cub_test_1001.png"
+  },
+  {
+    "test_index": 1746,
+    "label": 62,
+    "file_name": "Ivory_Gull_0002_49788.jpg",
+    "image": "cub_test_1746.png"
+  },
+  {
+    "test_index": 2475,
+    "label": 87,
+    "file_name": "Western_Meadowlark_0014_78421.jpg",
+    "image": "cub_test_2475.png"
+  },
+  {
+    "test_index": 3203,
+    "label": 112,
+    "file_name": "Baird_Sparrow_0001_794578.jpg",
+    "image": "cub_test_3203.png"
+  },
+  {
+    "test_index": 3938,
+    "label": 137,
+    "file_name": "Tree_Swallow_0008_135352.jpg",
+    "image": "cub_test_3938.png"
+  },
+  {
+    "test_index": 4674,
+    "label": 162,
+    "file_name": "Cape_May_Warbler_0003_162920.jpg",
+    "image": "cub_test_4674.png"
+  },
+  {
+    "test_index": 5405,
+    "label": 187,
+    "file_name": "Pileated_Woodpecker_0002_180024.jpg",
+    "image": "cub_test_5405.png"
+  }
+]

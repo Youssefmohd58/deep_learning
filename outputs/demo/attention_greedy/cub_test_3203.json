@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_3203.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_3203.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Baird Sparrow",
+      "probability": 0.3447566628456116
+    },
+    {
+      "rank": 2,
+      "species": "Vesper Sparrow",
+      "probability": 0.1419641375541687
+    },
+    {
+      "rank": 3,
+      "species": "Henslow Sparrow",
+      "probability": 0.10707749426364899
+    },
+    {
+      "rank": 4,
+      "species": "Brewer Sparrow",
+      "probability": 0.048529643565416336
+    },
+    {
+      "rank": 5,
+      "species": "Lincoln Sparrow",
+      "probability": 0.04364233836531639
+    }
+  ],
+  "caption": "this bird has wings that are brown and has a white belly",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 0.02160120000007737,
+    "colorizer": 0.04473789999974542,
+    "captioner": 0.038018699999156524
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_3203_colorized.png"
+}

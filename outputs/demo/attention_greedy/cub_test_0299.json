@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_0299.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_0299.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Bobolink",
+      "probability": 0.7543705701828003
+    },
+    {
+      "rank": 2,
+      "species": "Golden winged Warbler",
+      "probability": 0.02738187462091446
+    },
+    {
+      "rank": 3,
+      "species": "Chestnut sided Warbler",
+      "probability": 0.02417939342558384
+    },
+    {
+      "rank": 4,
+      "species": "Hooded Merganser",
+      "probability": 0.014543097466230392
+    },
+    {
+      "rank": 5,
+      "species": "Evening Grosbeak",
+      "probability": 0.01424924936145544
+    }
+  ],
+  "caption": "this bird has a white belly and breast with a black crown and wing",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 1.9476751000001968,
+    "colorizer": 0.9020478000002186,
+    "captioner": 1.0050439000006008
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_0299_colorized.png"
+}

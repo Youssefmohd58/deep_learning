@@ -1,0 +1,15 @@
+{
+  "task": "colorization",
+  "split": "validation",
+  "checkpoint": "checkpoints/colorization_best.pt",
+  "encoder": "efficientnet_b0",
+  "epoch": 8,
+  "stage": "finetune",
+  "image_size": 224,
+  "images": 1199,
+  "split_sha256": "4da0624b7b8bdc0a1a54aaf039e7b12fc029652ef158fb1a20c1c762288d3469",
+  "psnr_aggregation": "dataset-wide pooled RGB MSE",
+  "l1_ab": 0.06631203909234468,
+  "mae_rgb": 0.04557678250705972,
+  "psnr_rgb": 22.216160114785847
+}

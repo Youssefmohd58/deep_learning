@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_1746.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_1746.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Ivory Gull",
+      "probability": 0.9712807536125183
+    },
+    {
+      "rank": 2,
+      "species": "Ring billed Gull",
+      "probability": 0.011001072824001312
+    },
+    {
+      "rank": 3,
+      "species": "Red legged Kittiwake",
+      "probability": 0.002202632138505578
+    },
+    {
+      "rank": 4,
+      "species": "Herring Gull",
+      "probability": 0.0009570804540999234
+    },
+    {
+      "rank": 5,
+      "species": "Glaucous winged Gull",
+      "probability": 0.0009506821515969932
+    }
+  ],
+  "caption": "this bird has a white crown and a black bill",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 0.02013509999960661,
+    "colorizer": 0.03689879999910772,
+    "captioner": 0.03197840000029828
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_1746_colorized.png"
+}

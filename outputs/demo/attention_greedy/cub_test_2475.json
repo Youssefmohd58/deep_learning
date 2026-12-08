@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_2475.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_2475.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Le Conte Sparrow",
+      "probability": 0.24621263146400452
+    },
+    {
+      "rank": 2,
+      "species": "Gray crowned Rosy Finch",
+      "probability": 0.10104196518659592
+    },
+    {
+      "rank": 3,
+      "species": "Brown Thrasher",
+      "probability": 0.10058965533971786
+    },
+    {
+      "rank": 4,
+      "species": "Nelson Sharp tailed Sparrow",
+      "probability": 0.04866106063127518
+    },
+    {
+      "rank": 5,
+      "species": "Geococcyx",
+      "probability": 0.045620147138834
+    }
+  ],
+  "caption": "this bird has a brown crown brown primaries and a brown belly",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 0.026364699999248842,
+    "colorizer": 0.05353420000028564,
+    "captioner": 0.17606229999910283
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_2475_colorized.png"
+}

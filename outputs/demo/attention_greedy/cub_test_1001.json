@@ -1,0 +1,47 @@
+{
+  "image": "outputs\\demo\\test_photos\\cub_test_1001.png",
+  "figure": "outputs\\demo\\attention_greedy\\cub_test_1001.png",
+  "species": [
+    {
+      "rank": 1,
+      "species": "Great Crested Flycatcher",
+      "probability": 0.7741778492927551
+    },
+    {
+      "rank": 2,
+      "species": "Yellow bellied Flycatcher",
+      "probability": 0.12396267056465149
+    },
+    {
+      "rank": 3,
+      "species": "Tropical Kingbird",
+      "probability": 0.023997081443667412
+    },
+    {
+      "rank": 4,
+      "species": "Sayornis",
+      "probability": 0.01295190118253231
+    },
+    {
+      "rank": 5,
+      "species": "Least Flycatcher",
+      "probability": 0.009064245969057083
+    }
+  ],
+  "caption": "this bird has wings that are brown and has a yellow belly",
+  "decoding": {
+    "method": "greedy",
+    "beam_size": 3
+  },
+  "models": {
+    "classifier": "checkpoints/efficientnet_b0_best.pt",
+    "colorizer": "checkpoints/colorization_best.pt",
+    "captioner": "checkpoints/caption_attention_best.pt"
+  },
+  "seconds": {
+    "classifier": 0.02175870000064606,
+    "colorizer": 0.0456307000004017,
+    "captioner": 0.03456420000111393
+  },
+  "colorized": "outputs\\demo\\attention_greedy\\cub_test_1001_colorized.png"
+}

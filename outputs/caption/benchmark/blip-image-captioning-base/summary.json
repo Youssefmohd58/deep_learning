@@ -1,0 +1,23 @@
+{
+  "benchmark": "Salesforce/blip-image-captioning-base",
+  "zero_shot": true,
+  "prompt": null,
+  "num_beams": 3,
+  "split": "test",
+  "images": 5794,
+  "full_test_split": true,
+  "bleu1": 0.43166925775379894,
+  "bleu2": 0.2543222240579557,
+  "bleu3": 0.14877100644498603,
+  "bleu4": 0.07483296456636038,
+  "rouge_l": 0.32986999719578053,
+  "mean_length": 8.094925785295134,
+  "reference_mean_length": 15.298313311915072,
+  "unique_caption_share": 0.24905074214704867,
+  "most_common_caption": "a small bird perched on a branch of a tree",
+  "seconds_per_image": 0.035062798463928305,
+  "device": "cuda",
+  "best_examples": "outputs/caption/benchmark/blip-image-captioning-base/best_examples.png",
+  "worst_examples": "outputs/caption/benchmark/blip-image-captioning-base/worst_examples.png",
+  "caption_lengths": "outputs/caption/benchmark/blip-image-captioning-base/caption_lengths.png"
+}
