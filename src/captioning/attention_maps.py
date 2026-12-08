@@ -13,6 +13,13 @@ gates for words such as "this", "has" and "and".
 
 For each photo it saves <out_dir>/<photo>.png (the figure) and <photo>.json (the words, the
 gates and the 7x7 weights), by default in outputs/caption/attention_maps/.
+
+Colour scale (--scale): `relative` (default) stretches each map to its own range, which shows
+where a word looks but not how strongly; `absolute` gives every panel the same scale, from the
+even split 1/49 to --vmax, so nearly even attention looks nearly clear. Figures can be drawn
+again from the saved JSON files without the model:
+
+    python -m src.cli attention-map --redraw outputs/caption/attention_maps --scale absolute --vmax 0.3
 """
 from __future__ import annotations
 
@@ -85,23 +92,53 @@ def trace_attention(captioner, image, max_len: int = 30, no_repeat_ngram: int | 
     return AttentionTrace(words=words, maps=maps, gates=gates, view=denormalize(captioner.transform(image)))
 
 
-def upsample(attention: torch.Tensor, size: tuple[int, int]) -> np.ndarray:
-    """[side, side] weights -> smooth [H, W] map scaled to [0, 1] for drawing over the photo."""
+SCALES = ('relative', 'absolute')
+
+
+def upsample(attention: torch.Tensor, size: tuple[int, int], scale: str = 'relative',
+             vmax: float | None = None) -> np.ndarray:
+    """[side, side] weights -> smooth [H, W] map in [0, 1] for drawing over the photo.
+
+    relative: every map is stretched from its own weakest to its strongest cell, which shows
+        where a word looks but hides how strongly: an almost even map looks as sharp as a
+        focused one.
+    absolute: the same colour means the same weight in every panel. 0 is the even split 1/N
+        (a cell that gets no more than its fair share is not tinted) and 1 is vmax.
+    """
+    if scale not in SCALES:
+        raise ValueError(f'scale must be one of {SCALES}, got {scale!r}')
     up = F.interpolate(attention[None, None].float(), size=size, mode='bilinear', align_corners=False)[0, 0]
-    up = up - up.min()
-    return (up / up.max().clamp(min=1e-12)).numpy()
+    if scale == 'relative':
+        up = up - up.min()
+        return (up / up.max().clamp(min=1e-12)).numpy()
+    even = 1.0 / attention.numel()
+    if vmax is None or vmax <= even:
+        raise ValueError(f'absolute scale needs vmax above the even split {even:.4f}')
+    return ((up - even) / (vmax - even)).clamp(0, 1).numpy()
 
 
-def plot_attention(trace: AttentionTrace, path, title: str | None = None, cols: int = 5) -> Path:
-    """Grid of panels: the encoder's crop with the full caption, then one heatmap per word."""
+def plot_attention(trace: AttentionTrace, path, title: str | None = None, cols: int = 5,
+                   scale: str = 'relative', vmax: float | None = None) -> Path:
+    """Grid of panels: the encoder's crop with the full caption, then one heatmap per word.
+
+    scale='absolute' puts every panel on one colour scale, from the even split 1/N to vmax
+    (default: the strongest weight in this caption, so pass the same vmax to compare figures).
+    Each panel title gives the word's gate and its strongest weight either way.
+    """
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
     from textwrap import fill
 
     cols = max(1, int(cols))
     rows = math.ceil((len(trace.words) + 1) / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(2.5 * cols, 2.8 * rows + 0.6), squeeze=False)
+    cells = trace.maps[0].numel() if len(trace.maps) else 49
+    even = 1.0 / cells
+    if scale == 'absolute' and vmax is None:
+        vmax = max(float(trace.maps.max()) if len(trace.maps) else 0.0, 2 * even)
+    fig, axes = plt.subplots(rows, cols, figsize=(2.5 * cols, 3.0 * rows + 0.8), squeeze=False)
     for ax in axes.flat:
         ax.set_axis_off()
     h, w = trace.view.shape[:2]
@@ -110,15 +147,22 @@ def plot_attention(trace: AttentionTrace, path, title: str | None = None, cols: 
     colours = plt.get_cmap('jet')
     for i, (word, attention, gate) in enumerate(zip(trace.words, trace.maps, trace.gates), start=1):
         ax = axes.flat[i]
-        heat = upsample(attention, (h, w))
+        heat = upsample(attention, (h, w), scale, vmax)
         overlay = colours(heat)
         overlay[..., 3] = 0.6 * heat              # only the attended region is tinted; the rest stays clear
         ax.imshow(trace.view)
         ax.imshow(overlay)
-        ax.set_title(f'{word}  (gate {gate:.2f})', fontsize=10)
+        ax.set_title(f'{word}\ngate {gate:.2f} | max {float(attention.max()):.3f}', fontsize=9)
     heading = fill(f'"{trace.caption}"', 25 * cols)
-    fig.suptitle(f'{title}\n{heading}' if title else heading, fontsize=12)
-    fig.subplots_adjust(wspace=0.05, hspace=0.25, top=1 - 0.9 / fig.get_figheight())
+    if scale == 'absolute':
+        note = f'colour: attention weight from the even split 1/{cells} = {even:.3f} (clear) to {vmax:.3f} (red)'
+    else:
+        note = f'colour: each map stretched to its own range (even split 1/{cells} = {even:.3f})'
+    fig.suptitle('\n'.join(filter(None, (title, heading, note))), fontsize=11)
+    fig.subplots_adjust(wspace=0.05, hspace=0.35, top=1 - 1.1 / fig.get_figheight(), right=0.9)
+    if scale == 'absolute':
+        bar = fig.colorbar(ScalarMappable(Normalize(even, vmax), colours), cax=fig.add_axes([0.92, 0.15, 0.012, 0.6]))
+        bar.set_label('attention weight', fontsize=9)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=130, bbox_inches='tight')
@@ -135,11 +179,53 @@ def trace_record(trace: AttentionTrace) -> dict:
         words.append({'word': word, 'gate': round(gate, 4), 'peak_cell': [peak // side, peak % side],
                       'peak_weight': round(float(attention.max()), 4),
                       'attention': [[round(float(v), 4) for v in row] for row in attention]})
-    return {'caption': trace.caption, 'grid': [side, side], 'words': words}
+    return {'caption': trace.caption, 'grid': [side, side], 'image_size': int(trace.view.shape[0]), 'words': words}
+
+
+def trace_from_record(record: dict, image, image_size: int | None = None) -> AttentionTrace:
+    """Rebuild a trace from a saved JSON record and its photo, without the checkpoint or a GPU."""
+    from src.data.transforms import build_transform, denormalize
+
+    size = int(image_size or record.get('image_size') or 224)
+    words = record['words']
+    maps = (torch.tensor([w['attention'] for w in words], dtype=torch.float32) if words
+            else torch.zeros(0, *record['grid']))
+    return AttentionTrace(words=[w['word'] for w in words], maps=maps, gates=[w['gate'] for w in words],
+                          view=denormalize(build_transform(size, train=False)(image.convert('RGB'))))
+
+
+def redraw_attention_maps(folder, out_dir=None, scale: str = 'absolute', vmax: float | None = None,
+                          cols: int = 5, image_size: int | None = None) -> list[Path]:
+    """Draw the figures again from the JSON files a run saved in `folder` (no model needed).
+
+    Writes <out_dir>/<photo>_<scale>.png (out_dir defaults to folder). With scale='absolute' and
+    no vmax, one vmax is shared by every figure in the folder: its strongest weight.
+    """
+    from PIL import Image
+
+    from src.utils.config import project_path
+
+    folder = project_path(folder)
+    records = {p: json.loads(p.read_text(encoding='utf-8')) for p in sorted(folder.glob('*.json'))}
+    if not records:
+        raise FileNotFoundError(f'No attention-map JSON files in {folder}')
+    if scale == 'absolute' and vmax is None:
+        even = min(1.0 / (r['grid'][0] * r['grid'][1]) for r in records.values())
+        vmax = max([2 * even] + [w['peak_weight'] for r in records.values() for w in r['words']])
+    out_dir = project_path(out_dir) if out_dir else folder
+    figures = []
+    for path, record in records.items():
+        photo = project_path(str(record['image']).replace('\\', '/'))
+        trace = trace_from_record(record, Image.open(photo), image_size)
+        figures.append(plot_attention(trace, out_dir / f'{path.stem}_{scale}.png', title=photo.name, cols=cols,
+                                      scale=scale, vmax=vmax))
+        print(f'{photo.name} -> {figures[-1]}', flush=True)
+    return figures
 
 
 def run_attention_maps(images, out_dir=DEFAULT_OUT_DIR, checkpoint=DEFAULT_CHECKPOINT, device=None,
-                       max_len: int = 30, cols: int = 5, captioner=None) -> list[dict]:
+                       max_len: int = 30, cols: int = 5, captioner=None, scale: str = 'relative',
+                       vmax: float | None = None) -> list[dict]:
     """Attention figure and JSON for every photo (files and/or folders); returns the JSON records."""
     from PIL import Image
 
@@ -154,7 +240,8 @@ def run_attention_maps(images, out_dir=DEFAULT_OUT_DIR, checkpoint=DEFAULT_CHECK
     records = []
     for path in paths:
         trace = trace_attention(captioner, Image.open(path), max_len=max_len)
-        figure = plot_attention(trace, out_dir / f'{path.stem}.png', title=path.name, cols=cols)
+        figure = plot_attention(trace, out_dir / f'{path.stem}.png', title=path.name, cols=cols,
+                                scale=scale, vmax=vmax)
         record = {'image': str(path), 'figure': str(figure), 'checkpoint': str(checkpoint), **trace_record(trace)}
         (out_dir / f'{path.stem}.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
         records.append(record)
