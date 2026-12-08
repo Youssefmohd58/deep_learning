@@ -59,8 +59,10 @@ the scratch experiment): the caption checkpoint stores which one it was trained 
 To browse every logged run, copy the team's `mlflow.db` from the Drive folder to `outputs/mlflow.db` and run
 `mlflow ui` (see Commands).
 
-Any checkpoint loads through `src/models/registry.py`, which reads the image size and class names from the
-file, so `predict`, `gradcam` and `evaluate` work with all of them.
+Classification checkpoints load through `src/models/registry.py`, which reads the image size and class names.
+Colourisation and captioning use their own loaders. The offline `check` command loads each installed
+checkpoint with the appropriate loader. Use `--task` to select the task for prediction or evaluation.
+Grad-CAM is available for classification models.
 
 ---
 

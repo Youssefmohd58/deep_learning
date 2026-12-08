@@ -81,6 +81,9 @@ def cmd_check(args):
     """Offline sanity check: configs load, all three models build at 224px, present checkpoints load."""
     import torch
 
+    from src.captioning.inference import load_decoder
+    from src.captioning.train import CHECKPOINT_FORMAT as CAPTION_FORMAT
+    from src.colorization.model import load_colorizer
     from src.data.hf import load_class_names
     from src.models.registry import ARCHITECTURES, build_model, load_checkpoint
     from src.utils.config import checkpoint_dir, load_config
@@ -102,8 +105,18 @@ def cmd_check(args):
         print(f'{arch}: builds, {size}px input -> {shape}')
     names = load_class_names(cfg)
     for path in sorted(checkpoint_dir(cfg).glob('*.pt*')):
-        loaded = load_checkpoint(path, fallback_class_names=names)
-        print(f'checkpoint {path.name}: {loaded.display_name}, tag {loaded.tag}')
+        payload = torch.load(path, map_location='cpu', weights_only=True)
+        checkpoint_format = payload.get('format') if isinstance(payload, dict) else None
+        del payload
+        if checkpoint_format == CAPTION_FORMAT:
+            metadata, _, _ = load_decoder(path)
+            print(f"checkpoint {path.name}: caption decoder ({metadata['decoder']})")
+        elif checkpoint_format == 'cub200-colorization-v1':
+            _, image_size = load_colorizer(path)
+            print(f'checkpoint {path.name}: colourisation model ({image_size}px)')
+        else:
+            loaded = load_checkpoint(path, fallback_class_names=names)
+            print(f'checkpoint {path.name}: {loaded.display_name}, tag {loaded.tag}')
     print('check PASSED (no data downloaded, no training run)')
 
 
