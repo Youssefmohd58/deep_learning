@@ -104,7 +104,9 @@ class AttentionDecoder(CaptionDecoder):
 
     The state is (h, c, grid, projected grid), all with the batch first, so beam search can
     reorder it. forward() runs step() over the sentence, so the two always agree. The
-    attention weights of the last step are kept in `last_attention` [B, 49] for figures.
+    attention weights of the last step are kept in `last_attention` [B, 49] for figures, and
+    forward() keeps every step's weights, still attached to the graph, in `forward_attention`
+    [B, T, 49] for the attention regulariser (train.attention_penalty).
     """
 
     state_batch_dim = 0
@@ -128,6 +130,7 @@ class AttentionDecoder(CaptionDecoder):
         self.dropout = nn.Dropout(dropout)
         self.out = nn.Linear(hidden_dim, vocab_size)
         self.last_attention = None
+        self.forward_attention = None
 
     def init_state(self, features: torch.Tensor):
         grid = features.float()
@@ -143,18 +146,25 @@ class AttentionDecoder(CaptionDecoder):
         context = (alpha.unsqueeze(2) * grid).sum(dim=1)
         return context * torch.sigmoid(self.gate(h)), alpha
 
-    def step(self, prev_tokens: torch.Tensor, state):
+    def _step(self, prev_tokens: torch.Tensor, state):
         h, c, grid, projected = state
         context, alpha = self.attend(h, grid, projected)
         h, c = self.cell(torch.cat([self.dropout(self.embed(prev_tokens)), context], dim=1), (h, c))
+        return self.out(self.dropout(h)), (h, c, grid, projected), alpha
+
+    def step(self, prev_tokens: torch.Tensor, state):
+        logits, state, alpha = self._step(prev_tokens, state)
         self.last_attention = alpha.detach()
-        return self.out(self.dropout(h)), (h, c, grid, projected)
+        return logits, state
 
     def forward(self, features: torch.Tensor, tokens: torch.Tensor) -> torch.Tensor:
-        state, logits = self.init_state(features), []
+        state, logits, alphas = self.init_state(features), [], []
         for t in range(tokens.shape[1]):
-            step_logits, state = self.step(tokens[:, t], state)
+            step_logits, state, alpha = self._step(tokens[:, t], state)
             logits.append(step_logits)
+            alphas.append(alpha)
+        self.forward_attention = torch.stack(alphas, dim=1)        # [B, T, N], keeps gradients
+        self.last_attention = alphas[-1].detach()
         return torch.stack(logits, dim=1)            # [B, T, V]
 
 

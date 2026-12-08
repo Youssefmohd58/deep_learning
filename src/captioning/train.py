@@ -12,6 +12,10 @@ How a run works:
   Milestone 1 EDA (src.data.captions) and tokenised with Member 1's vocabulary;
 * teacher forcing: the decoder reads <start> w1 .. wn and is trained to predict w1 .. wn <end>
   with cross-entropy (padding ignored);
+* attention decoder only: training.attention_reg = lambda > 0 adds lambda * attention_penalty, the
+  "doubly stochastic" regulariser of Show, Attend and Tell, to the training loss. Without it our
+  attention maps stayed on one spot for the whole caption (outputs/caption/attention_maps/);
+  configs/caption_attention_reg.yaml turns it on. Reported losses stay cross-entropy only;
 * after every epoch the validation split is scored: teacher-forced loss, BLEU-1..4 of greedy
   captions against all reference captions, and the share of distinct captions. The epoch with
   the lowest validation loss is kept (training.select_on: loss), and early stopping watches the
@@ -100,19 +104,41 @@ def _teacher_forced(decoder, features, tokens, device, criterion):
     return loss, int((targets != PAD_ID).sum())
 
 
-def _train_epoch(decoder, loader, device, optimizer, criterion, grad_clip):
+def attention_penalty(attention: torch.Tensor, tokens: torch.Tensor) -> torch.Tensor:
+    """"Doubly stochastic" attention regulariser of Show, Attend and Tell (Xu et al., 2015, eq. 14).
+
+    attention [B, T, N] holds the weights of every step (each row sums to 1 over the N cells);
+    tokens [B, T + 1] are the padded captions, so tokens[:, 1:] are the targets of those steps.
+    The weights a cell gets are summed over the real words of the caption, and the penalty is
+    the mean of (1 - that sum)^2 over cells and images. Looking at one spot for the whole
+    caption gives that cell a sum far above 1 and every other cell 0, which costs a lot; moving
+    the attention around the bird as the words change costs less.
+    """
+    words = (tokens[:, 1:] != PAD_ID).to(attention.dtype).unsqueeze(2)      # [B, T, 1]
+    per_cell = (attention * words).sum(dim=1)                                # [B, N]
+    return ((1.0 - per_cell) ** 2).mean()
+
+
+def _train_epoch(decoder, loader, device, optimizer, criterion, grad_clip, attention_reg: float = 0.0):
+    """One epoch; returns (cross-entropy per word, mean attention penalty or None)."""
     decoder.train()
-    loss_sum, words = 0.0, 0
+    loss_sum, words, penalty_sum, batches = 0.0, 0, 0.0, 0
     for features, tokens, _ in loader:
         loss, n = _teacher_forced(decoder, features, tokens, device, criterion)
+        total = loss
+        if attention_reg:
+            penalty = attention_penalty(decoder.forward_attention, tokens.to(device))
+            total = loss + attention_reg * penalty
+            penalty_sum += float(penalty.detach())
+            batches += 1
         optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        total.backward()
         if grad_clip:
             nn.utils.clip_grad_norm_(decoder.parameters(), grad_clip)
         optimizer.step()
         loss_sum += float(loss.detach()) * n
         words += n
-    return loss_sum / max(words, 1)
+    return loss_sum / max(words, 1), (penalty_sum / batches if batches else None)
 
 
 @torch.inference_mode()
@@ -202,6 +228,9 @@ def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data:
     if select_on not in SELECT_ON:
         raise ValueError(f"training.select_on must be one of {tuple(SELECT_ON)}, got {select_on!r}")
     no_repeat = int(g.get('no_repeat_ngram', 0) or 0)
+    attention_reg = float(t.get('attention_reg', 0.0) or 0.0)
+    if attention_reg < 0 or (attention_reg and name != 'attention'):
+        raise ValueError('training.attention_reg must be >= 0 and is only for model.decoder: attention')
 
     run_name = run_name or f'caption_{name}_{m.get("feature_type", "pooled")}_{meta["architecture"]}'
     out = output_dir(cfg, 'caption', run_name)
@@ -217,12 +246,16 @@ def train_captioning(cfg: dict, tracker=None, run_name: str | None = None, data:
                             'decoder.parameters': sum(p.numel() for p in decoder.parameters())})
         for epoch in range(1, epochs + 1):
             tick = time.perf_counter()
-            train_loss = _train_epoch(decoder, train_loader, device, optimizer, criterion, grad_clip)
+            train_loss, penalty = _train_epoch(decoder, train_loader, device, optimizer, criterion, grad_clip,
+                                               attention_reg)
             val, hypotheses = _validate(decoder, val_loader, val_ds, val_feats, vocab, device, criterion,
                                         max_len, batch_size, no_repeat)
+            # train_loss and val_loss are cross-entropy only, so runs with and without the
+            # regulariser stay comparable; the penalty is logged on its own
             row = {'epoch': epoch, 'train_loss': train_loss, 'val_loss': val['loss'],
                    'val_perplexity': val['perplexity'], **{f'val_bleu{n}': val[f'bleu{n}'] for n in range(1, 5)},
                    'val_mean_length': val['mean_length'], 'val_unique_share': val['unique_share'],
+                   **({'train_attention_penalty': penalty} if penalty is not None else {}),
                    'seconds': time.perf_counter() - tick}
             rows.append(row)
             tracker.log_metrics({k: v for k, v in row.items() if k != 'epoch'}, step=epoch)
