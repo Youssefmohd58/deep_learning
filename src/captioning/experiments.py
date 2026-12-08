@@ -14,7 +14,8 @@
    targets, so their validation losses are directly comparable.
 
 The comparisons answer the plan's questions: LSTM vs GRU, pooled vs attention over the 7x7
-grid, EfficientNet-B0 vs scratch CNN features, greedy vs beam search. Re-running after a crash
+grid, attention with vs without the attention regulariser, EfficientNet-B0 vs scratch CNN
+features, greedy vs beam search. Re-running after a crash
 continues where it stopped, because finished steps are skipped.
 """
 from __future__ import annotations
@@ -34,6 +35,7 @@ EXPERIMENTS = {
     'lstm_effnet': 'configs/caption.yaml',
     'gru_effnet': 'configs/caption_gru.yaml',
     'attention_effnet': 'configs/caption_attention.yaml',
+    'attention_reg_effnet': 'configs/caption_attention_reg.yaml',   # + attention regulariser
     'lstm_scratch': 'configs/caption_scratch.yaml',
 }
 DECODING = (('greedy', 1), ('beam', 3), ('beam', 5))

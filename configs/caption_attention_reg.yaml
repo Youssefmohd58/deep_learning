@@ -1,0 +1,9 @@
+# Task 3.5 follow-up: the attention decoder with the "doubly stochastic" attention regulariser
+# of Show, Attend and Tell (Xu et al., 2015). Without it, the attention maps of
+# caption_attention.yaml stayed on one spot for every word of a caption. Everything else is the
+# same as caption_attention.yaml, so the two runs differ only in this term.
+base: caption_attention.yaml
+
+training:
+  attention_reg: 1.0              # lambda: training loss = cross-entropy + lambda * mean_i (1 - sum_t alpha_ti)^2
+  checkpoint_name: caption_attention_reg_best.pt

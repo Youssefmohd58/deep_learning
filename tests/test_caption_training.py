@@ -256,6 +256,56 @@ def test_unknown_selection_rule_is_rejected(caption_setup):
         train_captioning(config('training.select_on=rouge'), data=data, device='cpu')
 
 
+def test_attention_penalty_rewards_moving_attention():
+    from src.captioning.train import attention_penalty
+    from src.captioning.vocab import END_ID, PAD_ID, START_ID
+
+    words, cells = 4, 4
+    tokens = torch.tensor([[START_ID, 5, 6, 7, END_ID]])           # 4 real targets, no padding
+    one_spot = torch.zeros(1, words, cells)
+    one_spot[:, :, 0] = 1.0                                         # every word looks at cell 0
+    moving = torch.eye(cells).unsqueeze(0)                          # word t looks at cell t
+    assert attention_penalty(moving, tokens) == 0.0                 # each cell gets exactly 1 in total
+    assert attention_penalty(one_spot, tokens) == pytest.approx(((1 - 4) ** 2 + 3 * 1) / 4)
+
+    # padded steps do not count: only the first two words reach cells 0 and 1
+    padded = torch.tensor([[START_ID, 5, END_ID, PAD_ID, PAD_ID]])
+    assert attention_penalty(moving, padded) == pytest.approx((0 + 0 + 1 + 1) / 4)
+
+
+def test_attention_forward_keeps_weights_for_the_penalty():
+    from src.captioning.decoder import build_decoder
+
+    decoder = build_decoder('attention', 12, 8, embed_dim=4, hidden_dim=6, attention_dim=5, dropout=0.0)
+    logits = decoder(torch.randn(3, 9, 8), torch.randint(4, 12, (3, 5)))
+    assert logits.shape == (3, 5, 12) and decoder.forward_attention.shape == (3, 5, 9)
+    assert decoder.forward_attention.requires_grad
+    assert torch.allclose(decoder.forward_attention.sum(dim=2), torch.ones(3, 5))
+
+
+def test_training_with_attention_regulariser(caption_setup):
+    import pandas as pd
+
+    config, data, _ = caption_setup
+    cfg = config('model.decoder=attention', 'model.feature_type=grid', 'model.attention_dim=16',
+                 'training.attention_reg=1.0', 'training.epochs=2', 'training.checkpoint_name=att_reg.pt')
+    summary = train_captioning(cfg, run_name='att_reg', data=data, device='cpu')
+    history = pd.read_csv(Path(cfg['project']['output_dir']) / 'caption' / 'att_reg' / 'history.csv')
+    assert history['train_attention_penalty'].between(0, 10).all() and summary['best_epoch'] in (1, 2)
+    assert (Path(cfg['project']['checkpoint_dir']) / 'att_reg.pt').is_file()
+
+    with pytest.raises(ValueError, match='attention_reg'):
+        train_captioning(config('training.attention_reg=1.0'), data=data, device='cpu')     # LSTM decoder
+
+
+def test_regularised_attention_config_differs_only_by_the_penalty():
+    plain, reg = load_config('configs/caption_attention.yaml'), load_config('configs/caption_attention_reg.yaml')
+    assert reg['training'].pop('attention_reg') == 1.0
+    assert reg['training'].pop('checkpoint_name') == 'caption_attention_reg_best.pt'
+    plain['training'].pop('checkpoint_name')
+    assert reg['model'] == plain['model'] and reg['training'] == plain['training']
+
+
 def test_checkpoint_chosen_by_another_rule_is_retrained(trained):
     from src.captioning.experiments import _needs_training
 
