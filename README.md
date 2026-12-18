@@ -36,7 +36,8 @@ downloads automatically from Hugging Face the first time a command needs it.
 ### Trained models
 
 Checkpoints are **not** in git (spec: Google Drive link). Download them from the team Drive folder
-**<https://drive.google.com/drive/folders/1sG0Mud5-jvYyAeDz3TKZ2MTvK3r4jWFj?usp=sharing>** into `checkpoints/`:
+**<https://drive.google.com/drive/folders/1sG0Mud5-jvYyAeDz3TKZ2MTvK3r4jWFj?usp=sharing>** into `checkpoints/`.
+The same folder also holds the **video demo** (the `.mp4` file) and the two MLflow stores.
 
 | File | Model | Input |
 |---|---|---|
@@ -56,8 +57,9 @@ Checkpoints are **not** in git (spec: Google Drive link). Download them from the
 Caption decoders need their encoder checkpoint too (`efficientnet_b0_best.pt`, or `scratch_cnn_best.pt` for
 the scratch experiment): the caption checkpoint stores which one it was trained on.
 
-To browse every logged run, copy the team's `mlflow.db` from the Drive folder to `outputs/mlflow.db` and run
-`mlflow ui` (see Commands).
+To browse the logged runs, copy an MLflow store from the Drive folder to `outputs/mlflow.db` and run
+`mlflow ui` (see Commands): `mlflow_milestone1.db` has the Milestone 1 runs and `mlflow.db` has the
+Milestone 2 runs.
 
 Classification checkpoints load through `src/models/registry.py`, which reads the image size and class names.
 Colourisation and captioning use their own loaders. The offline `check` command loads each installed
